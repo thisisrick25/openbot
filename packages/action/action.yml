@@ -1,0 +1,23 @@
+name: "openbot"
+description: >-
+  Read-only OpenCode reviews from GitHub comments. Trigger with `/review`
+  (PRs) or `/oc <prompt>` (PRs and issues); the run executes the pinned
+  OpenCode CLI inside the runner and posts a sanitized COMMENT-only result.
+
+  IMPORTANT: provider API keys are provided ONLY as workflow-secret
+  environment variables (ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY,
+  OPENCODE_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, MISTRAL_API_KEY,
+  X_AI_API_KEY) — never as action inputs. Pass them via `env:` on the step
+  that uses this action.
+inputs: {}
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node 22
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - name: Run openbot
+      run: node "$GITHUB_ACTION_PATH/dist/index.js"
+      shell: bash

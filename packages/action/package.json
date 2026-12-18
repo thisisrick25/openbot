@@ -1,0 +1,24 @@
+{
+  "name": "@openbot/action",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "openbot GitHub Action shell: /review and /oc triggers on issue_comment and pull_request_review_comment.",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@octokit/rest": "^22.0.0",
+    "@openbot/core": "workspace:*",
+    "yaml": "^2.9.1",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  }
+}
