@@ -19,3 +19,6 @@ docs/
 
 # OS artifacts
 .DS_Store
+
+# Composite action ships its bundled runner (actions runners do not install deps)
+!packages/action/dist/
