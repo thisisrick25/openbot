@@ -1,0 +1,21 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+*.tsbuildinfo
+
+# environment / secrets
+.env
+
+# runtime data
+data/
+*.db
+*.db-journal
+
+# local planning and docs — NEVER staged
+.superpowers/
+docs/
+
+# OS artifacts
+.DS_Store
