@@ -1,0 +1,27 @@
+# Keep the build context minimal and secret-free. scripts/ is REQUIRED
+# (install-opencode.sh is COPYed into the opencode stage) — never ignore it.
+
+# Dependencies and build outputs (rebuilt inside the image)
+**/node_modules
+**/dist
+**/coverage
+
+# VCS / plans / reports
+.git
+.gitignore
+.superpowers
+docs
+
+# Local state and SECRETS — never bake these into an image
+.env
+.env.*
+*.pem
+data
+openbot.db
+*.db
+**/*.db
+
+# Docker/compose themselves (not needed in the image)
+Dockerfile
+docker-compose.yml
+.dockerignore

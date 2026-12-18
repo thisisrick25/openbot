@@ -1,0 +1,42 @@
+# openbot — local/VM deployment compose file (plan Task 16).
+#
+# Secrets (APP_ID, PRIVATE_KEY, WEBHOOK_SECRET, ENCRYPTION_KEY) are required:
+# compose fails fast with a clear message if any is unset. The remaining
+# variables pass through with the service's documented defaults (README
+# "Environment variables"); anything set in the host environment wins.
+#
+# The SQLite database lives on ./data (bind mount); DB_PATH points into it.
+# IMPORTANT: the container runs as UID/GID 10001 — make the host ./data dir
+# writable by that UID before first run, e.g.:
+#   mkdir -p data && sudo chown -R 10001:10001 data
+
+services:
+  openbot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Keep in sync with OPENCODE_DEFAULT_VERSION (packages/core/src/versions.ts).
+        OPENCODE_VERSION: "2.6.1"
+    image: openbot:local
+    container_name: openbot
+    restart: unless-stopped
+    ports:
+      # GitHub webhooks arrive at POST / — put TLS termination in front.
+      - "${PORT:-3000}:${PORT:-3000}"
+    environment:
+      # --- required secrets (no default; compose errors when missing) ---
+      APP_ID: ${APP_ID:?APP_ID is required}
+      PRIVATE_KEY: ${PRIVATE_KEY:?PRIVATE_KEY is required}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?WEBHOOK_SECRET is required}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
+      # --- tunables (pass through; defaults match packages/app) ---
+      DB_PATH: /data/openbot.db
+      OPENCODE_BIN: /usr/local/bin/opencode
+      OPENCODE_VERSION: ${OPENCODE_VERSION:-2.6.1}
+      JOB_TIMEOUT_MS: ${JOB_TIMEOUT_MS:-900000}
+      CONCURRENCY_PER_INSTALL: ${CONCURRENCY_PER_INSTALL:-1}
+      INSTALL_BUDGET_PER_DAY: ${INSTALL_BUDGET_PER_DAY:-50}
+      PORT: ${PORT:-3000}
+    volumes:
+      - ./data:/data
