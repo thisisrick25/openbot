@@ -23,7 +23,7 @@ export async function fetchIssueContext(
     octokit.issues.listComments({ owner, repo, issue_number: number, per_page: 100 }),
   ]);
 
-  const comments: CommentRef[] = commentsResponse.data.map((c) => ({
+  const comments: CommentRef[] = commentsResponse.data.map((c: any) => ({
     author: c.user?.login ?? "",
     body: c.body ?? "",
   }));

@@ -214,9 +214,9 @@ function sanitizeGitError(error: ExecFileException, secrets: readonly string[]):
     stdout?: string;
     stderr?: string;
   };
-  if (error.code !== undefined) sanitized.code = error.code;
+  if (error.code !== undefined && error.code !== null) sanitized.code = error.code;
   if (error.killed !== undefined) sanitized.killed = error.killed;
-  if (error.signal !== undefined) sanitized.signal = error.signal;
+  if (error.signal !== undefined && error.signal !== null) sanitized.signal = error.signal;
   if (typeof error.cmd === "string") sanitized.cmd = redactAll(error.cmd, secrets);
   if (typeof error.stack === "string") sanitized.stack = redactAll(error.stack, secrets);
 

@@ -65,7 +65,7 @@ export class Store {
   private readonly key: Buffer;
 
   private readonly selectSettingsStmt: Statement<[number], InstallationsRow>;
-  private readonly insertInstallStmt: Statement<[string, string]>;
+  private readonly insertInstallStmt: Statement<[number, string, string]>;
   private readonly updateSettingsStmt: Statement<[string, number]>;
   private readonly selectKeysStmt: Statement<[number], KeyRow>;
   private readonly deleteKeysStmt: Statement<[number]>;
@@ -81,7 +81,7 @@ export class Store {
     this.selectSettingsStmt = db.prepare<[number], InstallationsRow>(
       "SELECT settings_json FROM installations WHERE app_install_id = ?",
     );
-    this.insertInstallStmt = db.prepare<[string, string]>(
+    this.insertInstallStmt = db.prepare<[number, string, string]>(
       "INSERT OR IGNORE INTO installations (app_install_id, login, settings_json, created_at) VALUES (?, '', ?, ?)",
     );
     this.updateSettingsStmt = db.prepare<[string, number]>(

@@ -77,6 +77,8 @@ export interface HandlerDeps {
   log: Logger;
   /** Install-level daily run cap (from `INSTALL_BUDGET_PER_DAY`). */
   installPerDay: number;
+  /** Per-job agent deadline in ms (from `JOB_TIMEOUT_MS`), passed to the engine. */
+  jobTimeoutMs: number;
   /** Core: comment parser (`null` = not ours). */
   parseCommand(body: string, isPr: boolean): ParsedCommand | null;
   /** Core: unconditional write gate (fails closed). */
@@ -97,7 +99,7 @@ export interface HandlerDeps {
   /** App: UTC-day budget counters. */
   budgets: Pick<Budgets, "check" | "record">;
   /** App: persistent job queue. */
-  queue: Pick<JobQueue, "enqueue">;
+  queue: Pick<JobQueue, "enqueue" | "recoverStuck" | "pump">;
   /**
    * GitHub App installation token for clone auth. The token goes into
    * `ReadJobInput.installationToken` ONLY — never into the agent environment
@@ -200,6 +202,10 @@ export function createHandlers(deps: HandlerDeps): {
     }
     const number = issue.number;
     const isPr = "pull_request" in issue;
+    // Probot's plugin-augmented Octokit instance satisfies OctokitLike
+    // structurally at runtime; the typing of its `API` intersection hides the
+    // namespace endpoint groups from tsc, so the seam is bridged here once.
+    const octo = context.octokit as unknown as OctokitLike;
 
     // 2) Is the comment addressed to us?
     const parsed = deps.parseCommand(comment?.body ?? "", isPr);
@@ -209,13 +215,13 @@ export function createHandlers(deps: HandlerDeps): {
 
     if (parsed.kind === "unsupported") {
       // Pointer reply (ungated by design — harmless guidance).
-      await postReply(context.octokit, { owner, repo, number }, parsed.reason);
+      await postReply(octo, { owner, repo, number }, parsed.reason);
       return;
     }
 
     // 3) Unconditional write gate; silent return on denial (fail closed).
     const triggerUser = comment?.user?.login ?? "";
-    const allowed = await deps.checkWriteAccess(context.octokit, { owner, repo }, triggerUser);
+    const allowed = await deps.checkWriteAccess(octo, { owner, repo }, triggerUser);
     if (!allowed) {
       deps.log.info(
         { owner, repo, number, triggerUser },
@@ -227,17 +233,17 @@ export function createHandlers(deps: HandlerDeps): {
     // 4) Repo config from the BASE ref (PR) or default branch (issue).
     let configRef: string;
     if (isPr) {
-      const pr = await context.octokit.pulls.get({ owner, repo, pull_number: number });
+      const pr = await octo.pulls.get({ owner, repo, pull_number: number });
       configRef = pr.data.base?.ref ?? "";
       deps.log.debug(
         { owner, repo, number, baseRef: configRef },
         "issue_comment.created: resolved PR base ref for config load",
       );
     } else {
-      const repoInfo = await context.octokit.repos.get({ owner, repo });
+      const repoInfo = await octo.repos.get({ owner, repo });
       configRef = repoInfo.data.default_branch;
     }
-    const config = await deps.loadRepoConfig(context.octokit, { owner, repo, ref: configRef });
+    const config = await deps.loadRepoConfig(octo, { owner, repo, ref: configRef });
 
     // 5) Mode disabled → silent return.
     const mode: Mode = parsed.kind === "review" ? "review" : "oc";
@@ -258,7 +264,7 @@ export function createHandlers(deps: HandlerDeps): {
       const marker = `${installId}|${repoFullName}#${number}|${day}`;
       if (budget.installRuns === deps.installPerDay && !budgetReplies.has(marker)) {
         await postReply(
-          context.octokit,
+          octo,
           { owner, repo, number },
           budgetReply(budget.installRuns, deps.installPerDay),
         );

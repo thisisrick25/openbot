@@ -114,9 +114,9 @@ describe("sanitizeText: behavior", () => {
   });
 
   it("reports multiple distinct patterns for mixed text", () => {
-    const out = sanitizeText(`${ANTHROPIC_KEY} and ${SLACK_TOKEN}`, []);
+    const out = sanitizeText(`${ANTHROPIC_KEY} and ${GITHUB_CLASSIC_PAT}`, []);
 
-    expect(out.findings).toEqual(["anthropic-key", "slack-token"]);
+    expect(out.findings).toEqual(["anthropic-key", "github-classic-pat"]);
     expect(out.text).toBe("[REDACTED] and [REDACTED]");
   });
 

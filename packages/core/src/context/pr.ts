@@ -43,7 +43,7 @@ export async function fetchPrContext(
   ]);
 
   const data = pull.data;
-  const comments: CommentRef[] = commentsResponse.data.map((c) => ({
+  const comments: CommentRef[] = commentsResponse.data.map((c: any) => ({
     author: c.user?.login ?? "",
     body: c.body ?? "",
   }));
@@ -73,7 +73,7 @@ export async function fetchPrContext(
   const listed = await octokit.pulls.listFiles({ owner, repo, pull_number: number, per_page: 100 });
   // Binary files (no string `patch`) cannot be shown to the agent; drop them.
   const files = selectFiles(
-    listed.data.flatMap((f) =>
+    listed.data.flatMap((f: any) =>
       typeof f.patch === "string" ? [{ filename: f.filename, patch: f.patch }] : [],
     ),
     maxDiffBytes,
