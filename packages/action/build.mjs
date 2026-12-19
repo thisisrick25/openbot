@@ -15,10 +15,11 @@ await build({
   target: "node22",
   format: "esm",
   outfile: "dist/index.js",
-  // Externalize pino (load from node_modules at runtime where require("node:os") works)
-  // and Node built-ins so require("node:os") resolves at runtime.
+  // Externalize packages that use require() for Node built-ins (break in ESM)
+  // and Node built-ins themselves. They load from node_modules at runtime.
   external: [
     "pino",
+    "yaml",
     "node:os",
     "node:fs",
     "node:fs/promises",
@@ -30,6 +31,7 @@ await build({
     "node:url",
     "node:buffer",
     "node:stream",
+    "node:process",
   ],
   // Keep the bundle deterministic and reviewable.
   minify: false,
