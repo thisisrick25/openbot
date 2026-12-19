@@ -32,3 +32,6 @@ runs:
       run: node dist/index.js
       shell: bash
       working-directory: ${{ github.action_path }}
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        GITHUB_EVENT_PATH: ${{ github.event_path }}
