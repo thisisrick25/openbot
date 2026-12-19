@@ -53,7 +53,7 @@ describe("buildAgentEnv", () => {
 
     expect(env.NVIDIA_API_KEY).toBe(apiKey);
     expect(config.permission).toEqual({ bash: "deny", edit: "deny", write: "deny", webfetch: "deny" });
-    expect(config.providers?.nim).toEqual({
+    expect(config.providers?.nvidia).toEqual({
       name: "NVIDIA NIM",
       env: ["NVIDIA_API_KEY"],
       package: "@opencode/ai/providers/openai-compatible",

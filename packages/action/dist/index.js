@@ -24293,7 +24293,7 @@ function buildInlineConfig(providerEnv = {}) {
   const config2 = { permission };
   if (typeof providerEnv.NVIDIA_API_KEY === "string" && providerEnv.NVIDIA_API_KEY.trim() !== "") {
     config2.providers = {
-      nim: {
+      nvidia: {
         name: "NVIDIA NIM",
         env: ["NVIDIA_API_KEY"],
         package: "@opencode/ai/providers/openai-compatible",
