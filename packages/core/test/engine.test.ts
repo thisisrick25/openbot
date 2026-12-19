@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { DEFAULT_REPO_CONFIG } from "../src/config/schema.js";
-import { DEFAULT_JOB_TIMEOUT_MS, runReadJob } from "../src/engine.js";
+import { classifyAgentFailure, DEFAULT_JOB_TIMEOUT_MS, runReadJob } from "../src/engine.js";
 import type { OctokitLike, RepoConfig, RunMeta } from "../src/types.js";
 
 /**
@@ -38,6 +38,30 @@ import type { OctokitLike, RepoConfig, RunMeta } from "../src/types.js";
 
 const FINAL_TEXT = "engine-fake-final-text";
 
+describe("classifyAgentFailure", () => {
+  it.each([
+    ["401 Unauthorized", "", "provider_auth_or_access"],
+    ["", "HTTP 403 Forbidden", "provider_auth_or_access"],
+    ["", "429 Too Many Requests: quota exceeded", "provider_rate_limit"],
+    ["Model unavailable: nvidia/nemotron", "", "model_unavailable"],
+    ["", "422 invalid request: unsupported field", "invalid_request"],
+    ["", "fetch failed: ECONNRESET", "network"],
+    ["opaque provider failure", "", "unknown"],
+  ] as const)("classifies stdout/stderr without returning its contents", (stdout, stderr, expected) => {
+    const category = classifyAgentFailure(stdout, stderr);
+    expect(category).toBe(expected);
+    if (stdout !== "") expect(category).not.toContain(stdout);
+    if (stderr !== "") expect(category).not.toContain(stderr);
+  });
+
+  it("never returns a credential found in child output", () => {
+    const credential = "nvapi-diagnostic-only-secret-value";
+    const category = classifyAgentFailure(`401 invalid key ${credential}`, "");
+    expect(category).toBe("provider_auth_or_access");
+    expect(category).not.toContain(credential);
+  });
+});
+
 /** The fake agent: extensionless CommonJS, loaded by `node run`. */
 const FAKE_RUN_SOURCE = [
   'const fs = require("node:fs");',
@@ -53,6 +77,7 @@ const FAKE_RUN_SOURCE = [
   'const leak = process.env.ENGINE_FAKE_LEAK === "leak" && typeof key === "string" ? key : "";',
   'const text = leak === "" ? "engine-fake-final-text" : "leaking " + leak;',
   'process.stdout.write(JSON.stringify({ type: "text", part: { text } }) + "\\n");',
+  'if (process.env.ENGINE_FAKE_STDERR) process.stderr.write(process.env.ENGINE_FAKE_STDERR);',
   'if (process.env.ENGINE_FAKE_EXIT_CODE) process.exitCode = Number(process.env.ENGINE_FAKE_EXIT_CODE);',
 ].join("\n");
 
@@ -528,21 +553,24 @@ describe("runReadJob", () => {
         prHandlers("deadbeef", "https://example.test/review/nonzero"),
       );
 
-      await expect(
-        runReadJob({
-          octokit,
-          meta: prMeta("run-nonzero-exit"),
-          config: DEFAULT_REPO_CONFIG,
-          settings: {
-            providerEnv: {
-              ANTHROPIC_API_KEY: "sk-ant-nonzero-test-key-00000001",
-              ENGINE_FAKE_EXIT_CODE: "7",
-            },
+      const failure = await runReadJob({
+        octokit,
+        meta: prMeta("run-nonzero-exit"),
+        config: DEFAULT_REPO_CONFIG,
+        settings: {
+          providerEnv: {
+            ANTHROPIC_API_KEY: "sk-ant-nonzero-test-key-00000001",
+            ENGINE_FAKE_EXIT_CODE: "7",
+            ENGINE_FAKE_STDERR: "401 Unauthorized nvapi-synthetic-key-never-log",
           },
-          installationToken: INSTALL_TOKEN,
-          workspaceDir: ws,
-        }),
-      ).rejects.toThrow("agent exited with code 7");
+        },
+        installationToken: INSTALL_TOKEN,
+        workspaceDir: ws,
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toContain("agent exited with code 7 (provider_auth_or_access)");
+      expect((failure as Error).message).not.toContain("nvapi-synthetic-key-never-log");
 
       expect(calls.createReview).toEqual([]);
       expect(calls.createComment).toEqual([]);

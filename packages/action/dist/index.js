@@ -24715,6 +24715,26 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as join2 } from "node:path";
 var log8 = makeLogger("engine");
+function classifyAgentFailure(stdout, stderr) {
+  const diagnostic = `${stdout}
+${stderr}`.slice(-65536).toLowerCase();
+  if (/\b(?:401|403)\b|unauthori[sz]ed|authentication failed|invalid api[- ]?key|api key (?:is )?(?:invalid|missing)/.test(diagnostic)) {
+    return "provider_auth_or_access";
+  }
+  if (/\b429\b|rate.?limit|too many requests|quota exceeded|billing limit/.test(diagnostic)) {
+    return "provider_rate_limit";
+  }
+  if (/model.{0,80}(?:not found|unavailable|does not exist)|(?:not found|unavailable).{0,80}model|no model is available|cannot initialize provider/.test(diagnostic)) {
+    return "model_unavailable";
+  }
+  if (/\b(?:400|422)\b|bad request|invalid request|unsupported (?:parameter|field)|validation error/.test(diagnostic)) {
+    return "invalid_request";
+  }
+  if (/econn[a-z]+|enotfound|etimedout|fetch failed|network error|socket hang up|connection refused/.test(diagnostic)) {
+    return "network";
+  }
+  return "unknown";
+}
 var DEFAULT_JOB_TIMEOUT_MS = 9e5;
 async function runReadJob(input2) {
   const { meta: meta3, config: config2, octokit } = input2;
@@ -24779,8 +24799,9 @@ async function runReadJob(input2) {
       timeoutMs
     });
     if (run.exitCode !== 0) {
-      log8.error({ runId: meta3.runId, exitCode: run.exitCode }, "engine: agent exited nonzero");
-      throw new Error(`agent exited with code ${run.exitCode}`);
+      const failureCategory = classifyAgentFailure(run.stdout, run.stderr);
+      log8.error({ runId: meta3.runId, exitCode: run.exitCode, failureCategory }, "engine: agent exited nonzero");
+      throw new Error(`agent exited with code ${run.exitCode} (${failureCategory})`);
     }
     const agent = parseEventStream(run.stdout, run.exitCode);
     const knownSecrets = Object.values(input2.settings.providerEnv);

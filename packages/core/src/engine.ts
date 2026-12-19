@@ -17,6 +17,38 @@ import { prepareWorkspace } from "./workspace/clone.js";
 
 const log = makeLogger("engine");
 
+export type AgentFailureCategory =
+  | "provider_auth_or_access"
+  | "provider_rate_limit"
+  | "model_unavailable"
+  | "invalid_request"
+  | "network"
+  | "unknown";
+
+/**
+ * Reduce child output to a fixed, non-sensitive diagnostic category.
+ * Raw output is never returned, logged, or placed in an error message.
+ */
+export function classifyAgentFailure(stdout: string, stderr: string): AgentFailureCategory {
+  const diagnostic = `${stdout}\n${stderr}`.slice(-65_536).toLowerCase();
+  if (/\b(?:401|403)\b|unauthori[sz]ed|authentication failed|invalid api[- ]?key|api key (?:is )?(?:invalid|missing)/.test(diagnostic)) {
+    return "provider_auth_or_access";
+  }
+  if (/\b429\b|rate.?limit|too many requests|quota exceeded|billing limit/.test(diagnostic)) {
+    return "provider_rate_limit";
+  }
+  if (/model.{0,80}(?:not found|unavailable|does not exist)|(?:not found|unavailable).{0,80}model|no model is available|cannot initialize provider/.test(diagnostic)) {
+    return "model_unavailable";
+  }
+  if (/\b(?:400|422)\b|bad request|invalid request|unsupported (?:parameter|field)|validation error/.test(diagnostic)) {
+    return "invalid_request";
+  }
+  if (/econn[a-z]+|enotfound|etimedout|fetch failed|network error|socket hang up|connection refused/.test(diagnostic)) {
+    return "network";
+  }
+  return "unknown";
+}
+
 /**
  * Everything one read-only job needs. This is the contract between the app
  * layer (queue dispatch) and the engine.
@@ -192,9 +224,14 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
 
     if (run.exitCode !== 0) {
       // Fail closed: never publish partial or empty output from a failed run.
-      // Do not include stdout/stderr here; they may contain sensitive data.
-      log.error({ runId: meta.runId, exitCode: run.exitCode }, "engine: agent exited nonzero");
-      throw new Error(`agent exited with code ${run.exitCode}`);
+      // Only a fixed category is derived from stdout/stderr; raw output may
+      // contain sensitive data and is never logged or returned.
+      const failureCategory = classifyAgentFailure(run.stdout, run.stderr);
+      log.error(
+        { runId: meta.runId, exitCode: run.exitCode, failureCategory },
+        "engine: agent exited nonzero",
+      );
+      throw new Error(`agent exited with code ${run.exitCode} (${failureCategory})`);
     }
 
     const agent = parseEventStream(run.stdout, run.exitCode);
