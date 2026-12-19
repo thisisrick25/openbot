@@ -52,9 +52,9 @@ export function buildInlineConfig(providerEnv: Record<string, string> = {}): str
           chat_template_kwargs: { enable_thinking: true, force_nonempty_content: true },
         },
         models: {
-          "nemotron-3-ultra-550b-a55b": {
-            name: "Nemotron 3 Ultra 550B A55B",
-            modelID: "nvidia/nemotron-3-ultra-550b-a55b",
+          "nemotron-3.5-lightning-30b-a3b": {
+            name: "Nemotron 3.5 Lightning 30B A3B",
+            modelID: "nvidia/nemotron-3.5-lightning-30b-a3b",
           },
         },
       },

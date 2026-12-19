@@ -36,6 +36,7 @@ import type { OctokitLike, RunMeta } from "@openbot/core";
 
 import { parseEventFile } from "./event.js";
 import type { ActionEvent } from "./event.js";
+import { failureNotice, workflowRunUrl } from "./failure.js";
 
 /** Provider keys this action understands (workflow-secret env vars only). */
 const PROVIDER_ENV_VARS = [
@@ -128,15 +129,34 @@ async function main(): Promise<void> {
   const jobTimeoutMs =
     jobTimeoutRaw !== undefined && jobTimeoutRaw !== "" ? Number(jobTimeoutRaw) : undefined;
 
-  const outcome = await runReadJob({
-    octokit: octo,
-    meta,
-    config,
-    settings: { providerEnv: collectProviderEnv() },
-    installationToken: token,
-    repoCloneUrl: event.cloneUrl || undefined,
-    jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : undefined,
-  });
+  let outcome: Awaited<ReturnType<typeof runReadJob>>;
+  try {
+    outcome = await runReadJob({
+      octokit: octo,
+      meta,
+      config,
+      settings: { providerEnv: collectProviderEnv() },
+      installationToken: token,
+      repoCloneUrl: event.cloneUrl || undefined,
+      jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : undefined,
+    });
+  } catch (err) {
+    // The caller passed the write gate, so tell them the run failed instead
+    // of staying silent. Best-effort: the original error is what we rethrow.
+    await octo.issues
+      .createComment({
+        owner: event.owner,
+        repo: event.repo,
+        issue_number: event.number,
+        body: failureNotice(err, workflowRunUrl(process.env)),
+      })
+      .catch((postErr: unknown) => {
+        console.error(
+          `openbot: failed to post failure notice: ${postErr instanceof Error ? postErr.message : String(postErr)}`,
+        );
+      });
+    throw err;
+  }
 
   if (!outcome.posted) {
     console.log(`openbot: nothing posted (${outcome.reason ?? "no outcome"})`);

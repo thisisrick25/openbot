@@ -24302,9 +24302,9 @@ function buildInlineConfig(providerEnv = {}) {
           chat_template_kwargs: { enable_thinking: true, force_nonempty_content: true }
         },
         models: {
-          "nemotron-3-ultra-550b-a55b": {
-            name: "Nemotron 3 Ultra 550B A55B",
-            modelID: "nvidia/nemotron-3-ultra-550b-a55b"
+          "nemotron-3.5-lightning-30b-a3b": {
+            name: "Nemotron 3.5 Lightning 30B A3B",
+            modelID: "nvidia/nemotron-3.5-lightning-30b-a3b"
           }
         }
       }
@@ -24724,7 +24724,7 @@ ${stderr}`.slice(-65536).toLowerCase();
   if (/\b429\b|rate.?limit|too many requests|quota exceeded|billing limit/.test(diagnostic)) {
     return "provider_rate_limit";
   }
-  if (/model.{0,80}(?:not found|unavailable|does not exist)|(?:not found|unavailable).{0,80}model|no model is available|cannot initialize provider/.test(diagnostic)) {
+  if (/model.{0,80}(?:not found|unavailable|does not exist)|(?:not found|unavailable).{0,80}model|no model is available|cannot initialize provider|degraded function|end of life|no longer available|\b410\b/.test(diagnostic)) {
     return "model_unavailable";
   }
   if (/\b(?:400|422)\b|bad request|invalid request|unsupported (?:parameter|field)|validation error/.test(diagnostic)) {
@@ -24883,6 +24883,31 @@ function parseEventPayload(payload) {
   };
 }
 
+// src/failure.ts
+var AGENT_FAILURE = /^agent exited with code -?\d+ \(([a-z_]+)\)$/;
+var HINTS = {
+  provider_auth_or_access: "the provider rejected the API key; check the workflow secret",
+  provider_rate_limit: "the provider rate-limited the request; try again later",
+  model_unavailable: "the configured model is unavailable at the provider; try a different `model` in `.github/openbot.yml`",
+  invalid_request: "the provider rejected the request; check `model` in `.github/openbot.yml`",
+  network: "the provider could not be reached; try again later"
+};
+function failureNotice(err, runUrl) {
+  const message = err instanceof Error ? err.message : "";
+  const category = AGENT_FAILURE.exec(message)?.[1] ?? "internal_error";
+  const hint = HINTS[category];
+  const lines = [
+    `openbot couldn't complete this request (\`${category}\`)${hint ? `: ${hint}` : "."}`
+  ];
+  if (runUrl !== void 0) lines.push("", `See the [workflow run](${runUrl}) for details.`);
+  return lines.join("\n");
+}
+function workflowRunUrl(env) {
+  const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: runId } = env;
+  if (!server || !repo || !runId) return void 0;
+  return `${server}/${repo}/actions/runs/${runId}`;
+}
+
 // src/index.ts
 var PROVIDER_ENV_VARS = [
   "ANTHROPIC_API_KEY",
@@ -24954,15 +24979,30 @@ async function main() {
   };
   const jobTimeoutRaw = process.env.JOB_TIMEOUT_MS;
   const jobTimeoutMs = jobTimeoutRaw !== void 0 && jobTimeoutRaw !== "" ? Number(jobTimeoutRaw) : void 0;
-  const outcome = await runReadJob({
-    octokit: octo,
-    meta: meta3,
-    config: config2,
-    settings: { providerEnv: collectProviderEnv() },
-    installationToken: token,
-    repoCloneUrl: event.cloneUrl || void 0,
-    jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : void 0
-  });
+  let outcome;
+  try {
+    outcome = await runReadJob({
+      octokit: octo,
+      meta: meta3,
+      config: config2,
+      settings: { providerEnv: collectProviderEnv() },
+      installationToken: token,
+      repoCloneUrl: event.cloneUrl || void 0,
+      jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : void 0
+    });
+  } catch (err) {
+    await octo.issues.createComment({
+      owner: event.owner,
+      repo: event.repo,
+      issue_number: event.number,
+      body: failureNotice(err, workflowRunUrl(process.env))
+    }).catch((postErr) => {
+      console.error(
+        `openbot: failed to post failure notice: ${postErr instanceof Error ? postErr.message : String(postErr)}`
+      );
+    });
+    throw err;
+  }
   if (!outcome.posted) {
     console.log(`openbot: nothing posted (${outcome.reason ?? "no outcome"})`);
   }

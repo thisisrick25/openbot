@@ -44,6 +44,16 @@ describe("classifyAgentFailure", () => {
     ["", "HTTP 403 Forbidden", "provider_auth_or_access"],
     ["", "429 Too Many Requests: quota exceeded", "provider_rate_limit"],
     ["Model unavailable: nvidia/nemotron", "", "model_unavailable"],
+    [
+      '{"type":"error","error":{"type":"provider.invalid-request","message":"Function id \'abc\': DEGRADED function cannot be invoked","status":400}}',
+      "",
+      "model_unavailable",
+    ],
+    [
+      '{"type":"error","error":{"message":"The model has reached its end of life and is no longer available","status":410}}',
+      "",
+      "model_unavailable",
+    ],
     ["", "422 invalid request: unsupported field", "invalid_request"],
     ["", "fetch failed: ECONNRESET", "network"],
     ["opaque provider failure", "", "unknown"],

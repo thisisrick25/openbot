@@ -37,7 +37,10 @@ export function classifyAgentFailure(stdout: string, stderr: string): AgentFailu
   if (/\b429\b|rate.?limit|too many requests|quota exceeded|billing limit/.test(diagnostic)) {
     return "provider_rate_limit";
   }
-  if (/model.{0,80}(?:not found|unavailable|does not exist)|(?:not found|unavailable).{0,80}model|no model is available|cannot initialize provider/.test(diagnostic)) {
+  // Checked before the generic 400 rule: NVIDIA reports a degraded model as
+  // HTTP 400 ("DEGRADED function cannot be invoked") and a retired one as
+  // 410 ("end of life ... no longer available").
+  if (/model.{0,80}(?:not found|unavailable|does not exist)|(?:not found|unavailable).{0,80}model|no model is available|cannot initialize provider|degraded function|end of life|no longer available|\b410\b/.test(diagnostic)) {
     return "model_unavailable";
   }
   if (/\b(?:400|422)\b|bad request|invalid request|unsupported (?:parameter|field)|validation error/.test(diagnostic)) {
