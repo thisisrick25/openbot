@@ -24776,11 +24776,10 @@ async function parseEventFile(eventPath) {
     return null;
   }
   if (typeof payload !== "object" || payload === null) return null;
-  const withEvent = {
-    ...payload,
-    event: process.env.GITHUB_EVENT_NAME ?? ""
-  };
-  return parseEventPayload(withEvent);
+  const p = payload;
+  const existing = typeof p.event === "string" ? p.event : void 0;
+  const eventName = existing ?? `${process.env.GITHUB_EVENT_NAME ?? ""}.${p.action ?? ""}`;
+  return parseEventPayload({ ...p, event: eventName });
 }
 function parseEventPayload(payload) {
   if (typeof payload !== "object" || payload === null) return null;
