@@ -1,5 +1,5 @@
 import { makeLogger } from "../log.js";
-import type { OctokitLike, RunMeta } from "../types.js";
+import type { OctokitLike, ReviewComment, RunMeta } from "../types.js";
 
 const log = makeLogger("poster");
 
@@ -62,13 +62,20 @@ export async function postPrReview(
   octokit: OctokitLike,
   target: Target,
   body: string,
+  inline: { commitId?: string; comments?: ReviewComment[] } = {},
 ): Promise<string> {
+  const comments = inline.comments ?? [];
   const { data } = await octokit.pulls.createReview({
     owner: target.owner,
     repo: target.repo,
     pull_number: target.number,
     event: REVIEW_EVENT,
     body,
+    // Inline comments are pinned to the reviewed commit so their line
+    // numbers stay valid even if the PR moves on while the job runs.
+    ...(comments.length > 0
+      ? { ...(inline.commitId ? { commit_id: inline.commitId } : {}), comments }
+      : {}),
   });
   const htmlUrl: string = data?.html_url ?? "";
   log.info(
@@ -77,6 +84,7 @@ export async function postPrReview(
       repo: target.repo,
       number: target.number,
       event: REVIEW_EVENT,
+      inlineComments: comments.length,
       posted: htmlUrl !== "",
     },
     "poster: PR review posted",

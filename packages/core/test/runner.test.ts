@@ -35,39 +35,58 @@ describe("buildInlineConfig", () => {
   });
 });
 
-describe("buildAgentEnv", () => {
-  it("adds the NVIDIA NIM custom provider without embedding the API key", () => {
-    const apiKey = "nvapi-unit-test-secret-123456";
-    const env = buildAgentEnv({ providerEnv: { NVIDIA_API_KEY: apiKey } });
-    const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}") as {
-      permission: Record<string, string>;
-      providers?: Record<string, {
-        name: string;
-        env: string[];
-        package: string;
-        settings: { baseURL: string };
-        body: Record<string, unknown>;
-        models: Record<string, { name: string; modelID: string }>;
-      }>;
-    };
+describe("buildInlineConfig universal key", () => {
+  type Parsed = { permission: Record<string, string>; providers?: Record<string, { env: string[] }> };
+  const parse = (s: string): Parsed => JSON.parse(s) as Parsed;
 
-    expect(env.NVIDIA_API_KEY).toBe(apiKey);
-    expect(config.permission).toEqual({ bash: "deny", edit: "deny", write: "deny", webfetch: "deny" });
-    expect(config.providers?.nvidia).toEqual({
-      name: "NVIDIA NIM",
-      env: ["NVIDIA_API_KEY"],
-      package: "@opencode/ai/providers/openai-compatible",
-      settings: { baseURL: "https://integrate.api.nvidia.com/v1" },
-      body: { chat_template_kwargs: { enable_thinking: true, force_nonempty_content: true } },
-      models: {
-        "nemotron-3.5-lightning-30b-a3b": {
-          name: "Nemotron 3.5 Lightning 30B A3B",
-          modelID: "nvidia/nemotron-3.5-lightning-30b-a3b",
-        },
-      },
-    });
-    expect(env.OPENCODE_CONFIG_CONTENT).not.toContain(apiKey);
+  it("points the model's provider at OPENCODE_API_KEY without embedding the value", () => {
+    const key = "sk-universal-unit-test-secret";
+    const out = buildInlineConfig({ OPENCODE_API_KEY: key }, "anthropic/claude-sonnet-4");
+    expect(parse(out).providers).toEqual({ anthropic: { env: ["OPENCODE_API_KEY"] } });
+    expect(out).not.toContain(key);
   });
+
+  it("uses the first path segment as the provider id (nested model ids)", () => {
+    const out = buildInlineConfig({ OPENCODE_API_KEY: "k" }, "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b");
+    expect(parse(out).providers).toEqual({ nvidia: { env: ["OPENCODE_API_KEY"] } });
+  });
+
+  it("leaves the provider alone when its own <PROVIDER>_API_KEY is set", () => {
+    const out = buildInlineConfig(
+      { OPENCODE_API_KEY: "k", ANTHROPIC_API_KEY: "a" },
+      "anthropic/claude-sonnet-4",
+    );
+    expect(out).toBe(EXPECTED_INLINE_CONFIG);
+  });
+
+  it("normalizes dashed provider ids when looking for the native key", () => {
+    const out = buildInlineConfig(
+      { OPENCODE_API_KEY: "k", X_AI_API_KEY: "x" },
+      "x-ai/grok-4",
+    );
+    expect(out).toBe(EXPECTED_INLINE_CONFIG);
+  });
+
+  it("needs no override for opencode/* models", () => {
+    expect(buildInlineConfig({ OPENCODE_API_KEY: "k" }, "opencode/big-pickle")).toBe(EXPECTED_INLINE_CONFIG);
+  });
+
+  it("adds nothing without OPENCODE_API_KEY or without a model", () => {
+    expect(buildInlineConfig({ OPENAI_API_KEY: "o" }, "openai/gpt-5")).toBe(EXPECTED_INLINE_CONFIG);
+    expect(buildInlineConfig({ OPENCODE_API_KEY: "k" }, "")).toBe(EXPECTED_INLINE_CONFIG);
+    expect(buildInlineConfig({ OPENCODE_API_KEY: "  " }, "openai/gpt-5")).toBe(EXPECTED_INLINE_CONFIG);
+  });
+
+  it("buildAgentEnv forwards the model into the inline config", () => {
+    const env = buildAgentEnv({ providerEnv: { OPENCODE_API_KEY: "k" }, model: "openai/gpt-5" });
+    expect(parse(env.OPENCODE_CONFIG_CONTENT ?? "{}").providers).toEqual({
+      openai: { env: ["OPENCODE_API_KEY"] },
+    });
+    expect(env.OPENCODE_API_KEY).toBe("k");
+  });
+});
+
+describe("buildAgentEnv", () => {
 
   it("copies no GITHUB_* variable and lets hardening override provider values", () => {
     const priorToken = process.env.GITHUB_TOKEN;

@@ -26,39 +26,48 @@
 /** Tools the inline config denies outright, keeping the agent read-only. */
 const DENIED_TOOLS = ["bash", "edit", "write", "webfetch"] as const;
 
+/** The universal provider key: usable for any provider in OpenCode's catalog. */
+export const UNIVERSAL_KEY_VAR = "OPENCODE_API_KEY";
+
+function hasValue(env: Record<string, string>, name: string): boolean {
+  const value = env[name];
+  return typeof value === "string" && value.trim() !== "";
+}
+
 /**
  * Build the inline OpenCode configuration injected as
  * `OPENCODE_CONFIG_CONTENT`.
  *
- * The permission block always denies write-capable tools. When NVIDIA NIM
- * credentials are explicitly provided, add its OpenAI-compatible provider
- * definition without embedding the credential value in the config.
+ * The permission block always denies write-capable tools.
+ *
+ * Providers come from OpenCode's built-in catalog, which picks up each
+ * provider's own key variable (e.g. `ANTHROPIC_API_KEY`) natively. On top of
+ * that, `OPENCODE_API_KEY` works as a universal key: when it is set, the
+ * model's provider (the segment before the first `/` of `model`) is not
+ * `opencode` (which reads that variable natively), and the conventional
+ * `<PROVIDER>_API_KEY` is not set, the provider is told to read its key from
+ * `OPENCODE_API_KEY`. Only the variable NAME is placed in the config — never
+ * a credential value.
  */
-export function buildInlineConfig(providerEnv: Record<string, string> = {}): string {
+export function buildInlineConfig(providerEnv: Record<string, string> = {}, model = ""): string {
   const permission: Record<string, string> = {};
   for (const tool of DENIED_TOOLS) {
     permission[tool] = "deny";
   }
 
   const config: Record<string, unknown> = { permission };
-  if (typeof providerEnv.NVIDIA_API_KEY === "string" && providerEnv.NVIDIA_API_KEY.trim() !== "") {
-    config.providers = {
-      nvidia: {
-        name: "NVIDIA NIM",
-        env: ["NVIDIA_API_KEY"],
-        package: "@opencode/ai/providers/openai-compatible",
-        settings: { baseURL: "https://integrate.api.nvidia.com/v1" },
-        body: {
-          chat_template_kwargs: { enable_thinking: true, force_nonempty_content: true },
-        },
-        models: {
-          "nemotron-3.5-lightning-30b-a3b": {
-            name: "Nemotron 3.5 Lightning 30B A3B",
-            modelID: "nvidia/nemotron-3.5-lightning-30b-a3b",
-          },
-        },
-      },
-    };
+  const slash = model.indexOf("/");
+  const provider = slash > 0 ? model.slice(0, slash) : "";
+  const nativeKey = `${provider.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
+  if (
+    provider !== "" &&
+    provider !== "opencode" &&
+    hasValue(providerEnv, UNIVERSAL_KEY_VAR) &&
+    !hasValue(providerEnv, nativeKey)
+  ) {
+    // Note: `env` REPLACES the provider's native variable list in OpenCode,
+    // which is why the native key check above must come first.
+    config.providers = { [provider]: { env: [UNIVERSAL_KEY_VAR] } };
   }
   return JSON.stringify(config);
 }
@@ -76,6 +85,8 @@ export interface BuildAgentEnvOptions {
    * dropped even if a future caller passes one by mistake.
    */
   providerEnv: Record<string, string>;
+  /** `provider/model` the run uses; selects the universal-key provider. */
+  model?: string;
 }
 
 /**
@@ -111,7 +122,7 @@ export function buildAgentEnv(opts: BuildAgentEnvOptions): Record<string, string
   env.OPENCODE_PURE = "1";
   env.OPENCODE_DISABLE_PROJECT_CONFIG = "1";
   env.OPENCODE_DISABLE_EXTERNAL_SKILLS = "1";
-  env.OPENCODE_CONFIG_CONTENT = buildInlineConfig(opts.providerEnv);
+  env.OPENCODE_CONFIG_CONTENT = buildInlineConfig(opts.providerEnv, opts.model ?? "");
 
   return env;
 }

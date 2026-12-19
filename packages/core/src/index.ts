@@ -27,4 +27,7 @@ export * from "./sanitize/secrets.js";
 
 export * from "./poster/post.js";
 
+export * from "./review/diff-lines.js";
+export * from "./review/findings.js";
+
 export * from "./engine.js";

@@ -1,158 +1,487 @@
 # openbot
 
-openbot is a GitHub App that posts sanitized, **read-only** [OpenCode](https://opencode.ai) reviews in response to comment commands on your repositories:
+openbot runs [OpenCode](https://opencode.ai) against your pull requests and issues and posts the result back to GitHub. You type a slash command in a comment and openbot replies.
 
-- `/review` on a pull request comment → OpenCode reviews the PR diff and openbot posts the result as a pull request review comment (always the `COMMENT` event — it never approves or requests changes).
-- `/oc <prompt>` on a pull request or issue comment → OpenCode runs with your prompt in the repository context and openbot posts the result as a comment.
+- `/review` on a pull request posts a code review. The review has a verdict line, a short summary, and inline comments on the lines that need attention.
+- `/oc <prompt>` on a pull request or an issue posts a direct answer to your prompt.
 
-openbot never modifies your code: the agent runs in a hardened, allowlisted environment with `bash`, `edit`, `write`, and `webfetch` denied, and every posted text passes a secret sanitizer first.
+The agent is **read-only**. It can read the checked-out code, but it cannot run shell commands, edit or write files, or fetch URLs. Everything it says is scanned for secrets before it is posted.
 
-This repository is a pnpm monorepo:
+openbot works with any LLM provider that OpenCode supports (Anthropic, OpenAI, OpenCode Zen, OpenRouter, Google, Groq, Mistral, xAI, NVIDIA NIM, and the rest of the [models.dev](https://models.dev) catalog). You can store the API key under the provider's usual variable name or under one universal variable, `OPENCODE_API_KEY`.
 
-- `packages/core` — the pure engine: command parsing, write gate, repo config, workspace preparation, the agent runner, output parsing, sanitizer, prompts, and poster.
-- `packages/app` — the Probot service: SQLite store, encrypted installation keys, the persistent job queue, budgets, webhook handlers, and the HTTP server (`/healthz`, landing page, `/setup`).
+You can run it two ways:
 
-## P1 command reference
+| Mode | What it is | Good for |
+| --- | --- | --- |
+| **GitHub Action** (`packages/action`) | A composite action that runs inside your own workflow | One repo or a few repos, no server to host |
+| **GitHub App** (`packages/app`) | A webhook server with a job queue, budgets and encrypted key storage | Many repos or orgs, one shared deployment |
 
-| Command | Where | What happens |
-|---|---|---|
-| `/review` | Comment on a pull request | A read-only OpenCode review of the PR diff, posted as a review comment (`COMMENT`). |
-| `/oc <prompt>` | Comment on a pull request or an issue | OpenCode runs with the prompt (kept verbatim, including newlines) and the result is posted as a comment. |
-| anything else starting with `/` | Comment | A short pointer reply about the supported commands (no run started, no write access required). |
+---
 
-Only collaborators with **admin**, **maintain**, or **write** access can trigger runs; comments from bots (including openbot's own replies) are ignored. Commands in repos whose config disables the matching mode are silently ignored.
+## Contents
 
-### Per-repo config
+- [Quick start (GitHub Action)](#quick-start-github-action)
+- [Commands](#commands)
+- [Choosing a model and provider](#choosing-a-model-and-provider)
+- [Repository configuration (`.github/openbot.yml`)](#repository-configuration-githubopenbotyml)
+- [What a review looks like](#what-a-review-looks-like)
+- [GitHub Action reference](#github-action-reference)
+- [GitHub App setup](#github-app-setup)
+- [How a run works](#how-a-run-works)
+- [Security model](#security-model)
+- [Failures and troubleshooting](#failures-and-troubleshooting)
+- [Development](#development)
+- [Repository layout](#repository-layout)
 
-Repositories can tune openbot with `.github/openbot.yml`. It is always read from the **base ref** — the pull request's target branch for PR commands, the repository's default branch for issue commands — never from the PR's own head. All fields are optional; unknown keys are ignored; a missing or invalid file means defaults with a warning in the service logs.
+---
+
+## Quick start (GitHub Action)
+
+**1. Add a provider key as a repository secret.** Go to *Settings → Secrets and variables → Actions* and add, for example, `ANTHROPIC_API_KEY`. If you'd rather keep one name for every provider, use `OPENCODE_API_KEY` instead (see [the universal key](#option-b-the-universal-key-opencode_api_key)).
+
+**2. Pick a model.** Commit `.github/openbot.yml` to your **default branch**:
 
 ```yaml
+model: anthropic/claude-sonnet-4-5
+```
+
+The model must be in `provider/model` form. The Action refuses to run without one and replies with instructions.
+
+**3. Add the workflow** as `.github/workflows/openbot.yml`:
+
+```yaml
+name: openbot
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+jobs:
+  openbot:
+    if: >-
+      startsWith(github.event.comment.body, '/review') ||
+      startsWith(github.event.comment.body, '/oc')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: thisisrick25/openbot/packages/action@main
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+**4. Try it.** Open a pull request and comment `/review`. You can also comment `/oc what does this change break?`.
+
+> Pin the action to a commit SHA instead of `@main` if you want reproducible behaviour.
+
+---
+
+## Commands
+
+| Command | Where | What happens |
+| --- | --- | --- |
+| `/review` | Pull request | Posts a review (event `COMMENT`) with a verdict line, a summary, and inline comments on blocking issues and warnings. |
+| `/oc <prompt>` | Pull request or issue | Posts a comment answering `<prompt>`. The prompt is passed verbatim, newlines included. On a PR the agent also sees the diff and the checked-out code. |
+
+Rules:
+
+- The command must be the **first token** of the comment and must be followed by whitespace or the end of the comment. `/reviews`, `/octocat` and `please /review this` are ignored.
+- Only users with **admin, maintain or write** permission on the repository can trigger openbot. Comments from everyone else are ignored without a reply.
+- Comments from bots are always ignored, which prevents loops.
+- `/oc` with no prompt gets the reply `usage: /oc <prompt>`.
+- `/review` on an issue gets a pointer: ``/review` only works on pull requests. On an issue, use `/oc <prompt>` instead.``
+- Any other `/command` is ignored.
+- If a command is disabled in `modes`, openbot stays silent.
+
+---
+
+## Choosing a model and provider
+
+openbot passes your model to OpenCode unchanged, so it accepts any model id OpenCode knows. Model ids look like `<provider>/<model>`. Some examples:
+
+| Provider | Example `model:` | Native key variable |
+| --- | --- | --- |
+| Anthropic | `anthropic/claude-sonnet-4-5` | `ANTHROPIC_API_KEY` |
+| OpenAI | `openai/gpt-5` | `OPENAI_API_KEY` |
+| OpenCode Zen | `opencode/<model>` | `OPENCODE_API_KEY` |
+| OpenRouter | `openrouter/<vendor>/<model>` | `OPENROUTER_API_KEY` |
+| Google | `google/gemini-2.5-pro` | `GEMINI_API_KEY` |
+| Groq | `groq/<model>` | `GROQ_API_KEY` |
+| Mistral | `mistral/<model>` | `MISTRAL_API_KEY` |
+| xAI | `xai/<model>` | `XAI_API_KEY` |
+| NVIDIA NIM | `nvidia/nvidia/nemotron-3.5-lightning-30b-a3b` | `NVIDIA_API_KEY` |
+
+The authoritative list of providers, model ids and key names is the OpenCode / [models.dev](https://models.dev) catalog. Run `opencode models` locally with your key exported to see what your key unlocks.
+
+> NVIDIA model ids repeat the vendor: the provider is `nvidia` and the model is `nvidia/nemotron-...`, so the full id is `nvidia/nvidia/nemotron-...`. The same applies to other vendors hosted on NIM, for example `nvidia/moonshotai/kimi-k3.1-pro`.
+
+### Option A: the provider's own key
+
+Pass the key under the name the provider normally uses:
+
+```yaml
+env:
+  OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+```
+
+### Option B: the universal key, `OPENCODE_API_KEY`
+
+Store any provider's key as `OPENCODE_API_KEY`. openbot reads the provider from the prefix of `model` (the text before the first `/`) and tells OpenCode to use `OPENCODE_API_KEY` for that provider:
+
+```yaml
+# .github/openbot.yml
+model: openai/gpt-5
+```
+
+```yaml
+# workflow
+env:
+  OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}   # holds your OpenAI key
+```
+
+Precedence:
+
+1. If the provider's native variable (for example `OPENAI_API_KEY`) is set and non-empty, OpenCode uses it and `OPENCODE_API_KEY` is ignored for that provider.
+2. Otherwise, if `OPENCODE_API_KEY` is set, it is used for the model's provider.
+3. For `opencode/*` (OpenCode Zen) models, `OPENCODE_API_KEY` is already the native key.
+
+To derive the native variable name, openbot upper-cases the provider id, replaces non-alphanumerics with `_`, and appends `_API_KEY`. `nvidia` becomes `NVIDIA_API_KEY`.
+
+### Providers that need more than a key
+
+Some providers also need non-secret settings such as a region or an account id (Amazon Bedrock, Azure, Cloudflare Workers AI, Vertex). List the extra variable names in the `env-vars` input and set them in `env`:
+
+```yaml
+- uses: thisisrick25/openbot/packages/action@main
+  with:
+    env-vars: AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+  env:
+    AWS_REGION: us-east-1
+    AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+    AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+```
+
+Custom provider definitions (your own base URL and so on) are not supported in `.github/openbot.yml` yet. Any provider in the catalog works.
+
+---
+
+## Repository configuration (`.github/openbot.yml`)
+
+openbot reads its configuration from the repository's **trusted** branch, never from the pull request:
+
+- **Action:** the default branch.
+- **App:** the PR's base branch for PR commands, the default branch for issue commands.
+
+So a pull request can't change the model, turn on modes, or raise limits for itself.
+
+If the file is missing or invalid (bad YAML or a schema violation), the defaults apply. Unknown keys are dropped.
+
+```yaml
+# .github/openbot.yml — all fields optional except model (required by the Action)
+
+model: anthropic/claude-sonnet-4-5   # provider/model, passed to `opencode run --model`
+
 modes:
-  review: true        # /review enabled (default true)
-  oc: true            # /oc enabled (default true)
-  auto_review: false  # reserved for P3 (default false)
-  triage: false       # reserved for P3 (default false)
-  act: false          # reserved for P4 (default false)
-model: ""             # model override; empty = the installation default
-max_runs_per_day: 20  # per-repo daily budget (default 20)
-max_diff_bytes: 100000 # diff cap before truncation (default 100000)
+  review: true        # /review
+  oc: true            # /oc <prompt>
+  auto_review: false  # reserved: automatic review on PR events (not implemented yet)
+  triage: false       # reserved: issue triage (not implemented yet)
+  act: false          # reserved: write actions (not implemented yet)
+
+max_runs_per_day: 20      # per-repo daily run budget (App only; resets 00:00 UTC)
+max_diff_bytes: 100000    # larger diffs are truncated and the agent is told so
+
+auto_review_on: [opened]      # reserved for auto_review
+triage_label_allowlist: []    # reserved for triage
 ```
 
-## Required GitHub App permissions
+| Field | Default | Notes |
+| --- | --- | --- |
+| `model` | `""` | Required for the Action. With the App, an empty model falls back to OpenCode's default, which you probably don't want. |
+| `modes.review` | `true` | |
+| `modes.oc` | `true` | |
+| `modes.auto_review`, `modes.triage`, `modes.act` | `false` | Reserved for later phases. |
+| `max_runs_per_day` | `20` | Enforced by the App. |
+| `max_diff_bytes` | `100000` | Applies to the diff embedded in the prompt. The agent can still read files from the checkout. |
+| `auto_review_on` | `["opened"]` | Reserved. |
+| `triage_label_allowlist` | `[]` | Reserved. |
 
-Set these on the app's **Permissions & events** page:
+---
 
-| Permission | Access | Used for |
-|---|---|---|
-| Issues | Read & write | Posting reply comments on issues and pull requests. |
-| Pull requests | Read & write | Posting review comments (always `COMMENT`, never approve/request changes). |
-| Contents | Read-only | Cloning the repository and reading `.github/openbot.yml`. |
+## What a review looks like
 
-## Webhook events
+`/review` asks the model for structured findings rather than free text. openbot validates the findings, then lays out the review itself.
 
-Subscribe the app to exactly these events:
+**What the model is told to do**
 
-| Event | Used for |
-|---|---|
-| `issue_comment` | `/review` and `/oc` triggers on pull requests and issues. |
-| `pull_request` | Registered for future auto-review (no-op in P1). |
-| `issues` | Registered for future triage (no-op in P1). |
+- Look for real problems: bugs, security issues, data loss, broken edge cases, concurrency issues, breaking API changes, missing error handling.
+- Read the surrounding code in the checkout (with OpenCode's `read`, `grep`, `glob` and `list` tools) and check every finding against the actual code before reporting it.
+- Leave out anything CI already catches (build and type errors, lint, formatting, failing tests), pure style preferences, and doc nits.
+- Don't praise the change, restate what it does, or summarize the diff.
+- Report at most 10 findings, and end the reply with one fenced JSON block:
 
-## Dev GitHub App registration walkthrough
+```json
+{
+  "summary": "One or two sentences on the overall state of the change.",
+  "findings": [
+    {
+      "path": "src/server.ts",
+      "line": 42,
+      "severity": "blocking",
+      "title": "Request body is parsed before signature verification",
+      "body": "Why this is a problem and what to do.",
+      "evidence": "Concrete trace: input X reaches Y at line 42 without Z.",
+      "suggestion": "optional replacement code for the line"
+    }
+  ]
+}
+```
 
-These steps register **your own** development GitHub App — there is no hosted openbot service; every deployment runs its own app.
+**Severities**
 
-1. **Create the app.** Go to <https://github.com/settings/apps> (or your organization's Settings → Developer settings → GitHub Apps) and click **New GitHub App**.
-2. **Fill in the basics.** Pick a unique name (for example `openbot-dev-yourname`), set the homepage URL, and leave the "Identifying and authorizing users" options at their defaults. Set **Where can this app be installed?** to *Any account* so you can install it on a personal test repo.
-3. **Activate webhooks.** Check **Active** under Webhook. Set the **Webhook URL** to `https://<host>/` — the public HTTPS address of the machine running openbot (for local development, point it at a tunnel you control that forwards to your local port). Set a strong **Webhook secret** (`openssl rand -hex 32` works) and note it; you will need it as `WEBHOOK_SECRET`.
-4. **Set the permissions.** On the same form (or later under Permissions & events), grant exactly the [permissions above](#required-github-app-permissions).
-5. **Subscribe to the events.** Subscribe to `issue_comment`, `pull_request`, and `issues` (see the [table above](#webhook-events)).
-6. **Create the app and download the private key.** After creation, open the app's **General** settings, scroll to **Private key**, click **Generate a private key**, and keep the downloaded `.pem` file safe — this is `PRIVATE_KEY`. Note the **App ID** from the top of the General page — this is `APP_ID`.
-7. **Install it on a test repo.** From the app's **Install App** tab (or its public install link), install the app on a test repository you own.
+| Severity | Meaning | Where it appears |
+| --- | --- | --- |
+| `blocking` | Must fix before merge. Requires `evidence`; without it the finding is downgraded to `warning`. | Inline comment |
+| `warning` | Likely bug or risk worth fixing. | Inline comment |
+| `suggestion` | Optional improvement. | Summary, under "Other findings" |
+| `question` | Something the reviewer couldn't determine. At most one is kept. | Summary, under "Other findings" |
 
-Your development environment is now ready; continue with the environment variables below and start the service.
+Common aliases are mapped automatically: `critical`/`high` become `blocking`, `medium` becomes `warning`, and `low`/`nit`/`info` become `suggestion`.
 
-## Environment variables
+**How openbot posts it**
 
-`APP_ID`, `PRIVATE_KEY`, and `ENCRYPTION_KEY` are required — the service refuses to start without them. `WEBHOOK_SECRET` is required by Probot at serve time.
+- The **verdict line** comes from the findings in code, not from the model: `**LGTM** — no issues found.` or `**Review:** 3 findings (1 blocking, 1 warning, 1 suggestion).`
+- Below it come the model's summary, then **Findings outside the diff**, then **Other findings**.
+- `blocking` and `warning` findings become **inline review comments** pinned to the reviewed head commit. Each one starts with a tag such as `**[BLOCKING]**`.
+- If a finding's line isn't part of the diff, openbot moves the comment to the nearest commentable line within 5 lines and notes the original line. If nothing is that close, the finding is listed under "Findings outside the diff".
+- A `suggestion` code block is attached only when the comment lands on the exact line, so GitHub's "apply suggestion" never patches the wrong line.
+- Minor findings in test files are dropped. Blocking issues and warnings in tests are kept.
+- If GitHub rejects the inline comments (HTTP 422, for example because the PR moved on), openbot reposts the review with every finding in the body.
+- If the model doesn't return valid JSON, openbot posts its text reply as a plain review, so you still get output.
 
-| Variable | Required | Default | Meaning |
-|---|---|---|---|
-| `APP_ID` | yes | — | GitHub App ID. |
-| `PRIVATE_KEY` | yes | — | GitHub App private key in PEM format; `\n` escape sequences are unescaped once at boot. |
-| `WEBHOOK_SECRET` | yes | — | Secret used to verify webhook signatures (must match the app's webhook secret). |
-| `ENCRYPTION_KEY` | yes | — | Secret from which the AES-256-GCM key protecting stored provider keys is derived (scrypt). |
-| `DB_PATH` | no | `./openbot.db` | SQLite database file path. |
-| `OPENCODE_BIN` | no | `opencode` | OpenCode CLI executable the engine spawns (must be the pinned version — see below). |
-| `OPENCODE_VERSION` | no | `2.6.1` | Pinned OpenCode CLI version recorded for runs (`OPENCODE_DEFAULT_VERSION` in `packages/core/src/versions.ts`). |
-| `JOB_TIMEOUT_MS` | no | `900000` | Job deadline in milliseconds (15 minutes); boot recovery uses 4× this value. |
-| `CONCURRENCY_PER_INSTALL` | no | `1` | Maximum concurrent jobs per installation. |
-| `INSTALL_BUDGET_PER_DAY` | no | `50` | Install-level daily run cap. |
-| `PORT` | no | `3000` | HTTP listen port. |
+Every post ends with a footer like:
 
-### The OpenCode CLI
+```
+openbot · review · anthropic/claude-sonnet-4-5 · 41s · triggered by @alice · run `…`
+```
 
-openbot runs the OpenCode CLI found at `OPENCODE_BIN` (`opencode run --standalone --format json`). It does not install the CLI itself: install **the pinned version** (`OPENCODE_VERSION`, default `2.6.1`) on the service host yourself, and verify the artifact checksum when you do. Upgrading the pin is a code change in `packages/core/src/versions.ts`.
+**`/oc` replies** are told to answer directly and concisely, cite `path:line` where relevant, say plainly when they're unsure, and skip closing offers of further help.
 
-### Provider API keys
+---
 
-The agent needs a model provider key (for example `ANTHROPIC_API_KEY`). Keys are stored **per installation** in the SQLite store, encrypted at rest with the `ENCRYPTION_KEY`-derived AES-256-GCM key, and are handed to the agent child process explicitly at run time. P1 has no admin UI: seeding provider keys is a manual step through the store API (`Store.setProviderEnv`). No variable beginning with `GITHUB` can ever reach the agent process.
+## GitHub Action reference
 
-## How a run works
+`uses: thisisrick25/openbot/packages/action@<ref>`
 
-1. A collaborator comments `/review` or `/oc <prompt>`. Probot verifies the webhook signature and dispatches `issue_comment.created`.
-2. Comments authored by bots are ignored (no loops). Non-commands are ignored. Unsupported commands get a short pointer reply.
-3. The **write gate** runs unconditionally: the commenter must have admin/maintain/write permission, checked via the GitHub API. Denials are silent.
-4. Repo config is loaded from the **base ref** for PR commands (never the PR's own head) and from the default branch for issue commands. A disabled mode ends the run silently.
-5. **Budgets** are checked: 50 runs/day per installation (default) and `max_runs_per_day` (default 20) per repo, counted in UTC days. When the installation budget is exhausted, openbot replies at most once per issue/PR per UTC day that the run was not started.
-6. The run is enqueued as a job in SQLite. The queue starts jobs per install in FIFO order with `CONCURRENCY_PER_INSTALL` (default 1) concurrency. On boot, jobs stuck in `running` for longer than 4× `JOB_TIMEOUT_MS` are requeued.
-7. The engine mints a short-lived installation token, decrypts the installation's provider env, and prepares a workspace: a shallow clone of the **base repository** fetching `refs/pull/<N>/head`, checked out at the pinned head SHA, with symlinks removed.
-8. The PR diff is capped at `max_diff_bytes` (default 100000); truncation is explicitly noted in the prompt sent to the agent.
-9. The agent runs as a subprocess of the pinned OpenCode CLI in a hardened, allowlisted environment: base variables (`PATH`, `HOME`, `LANG`, `TMPDIR`, `SYSTEMROOT`) plus provider variables plus hardening variables (`OPENCODE_CONFIG_CONTENT` denying `bash`/`edit`/`write`/`webfetch`, `OPENCODE_PURE=1`, `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`) — and nothing else. It is killed at the `JOB_TIMEOUT_MS` deadline.
-10. The JSON output is parsed, and every posted text is sanitized: an exact match of a configured key value fails the job (nothing is posted); regex-shaped secret findings are redacted in place with `[REDACTED]`.
-11. The result is posted: a `COMMENT` review for `/review`, a comment for `/oc`. Failures are logged and the job row is marked `failed` — nothing is ever commented from a failure path. Completed runs are recorded against the day's budgets.
+The Action is a composite action. It:
 
-## Local development
+1. Installs the pinned OpenCode CLI (currently **2.6.1**) with a checksum-verified install script.
+2. Runs the bundled `dist/index.js` with `GITHUB_TOKEN` and the event payload.
 
-Prerequisites: **Node 22** (>= 22), and pnpm via corepack (the repo pins `pnpm@12.29.0` in the root `package.json`).
+### Inputs
 
-```sh
-corepack enable
+| Input | Default | Description |
+| --- | --- | --- |
+| `env-vars` | `""` | Extra environment variable **names** (comma or whitespace separated) to forward to the agent, on top of every `*_API_KEY`. Pass the values through `env:`. Never put secret values in inputs. |
+
+### Environment
+
+| Variable | Description |
+| --- | --- |
+| Any `*_API_KEY` | Forwarded to the agent automatically when non-empty, e.g. `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENCODE_API_KEY`. |
+| Names listed in `env-vars` | Forwarded as well. |
+| `GITHUB_*`, `ACTIONS_*`, `RUNNER_*` | **Never** forwarded, even if listed. |
+
+### Required permissions
+
+```yaml
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+```
+
+### Triggers
+
+`issue_comment` (PR conversation and issue comments) and `pull_request_review_comment` (inline review comments), type `created`. Keep the `if:` filter from the quick start so jobs only start for openbot commands.
+
+> Comments on pull requests from forks: `issue_comment` workflows run in the context of the base repository with access to its secrets. The write-permission gate makes sure only collaborators with write access can trigger a run, and the agent can't execute code. Even so, decide whether you're comfortable running a model over untrusted fork code with your provider key.
+
+---
+
+## GitHub App setup
+
+The App is a single Node 22 process. It receives webhooks, queues jobs in SQLite, enforces budgets, and stores each installation's provider keys encrypted.
+
+### 1. Register the App
+
+1. Go to **https://github.com/settings/apps** (or your org's *Developer settings*) → **New GitHub App**.
+2. Fill in a name and a homepage URL.
+3. **Webhook URL:** `https://<your-host>/`. **Webhook secret:** generate one with `openssl rand -hex 32` and keep it for `WEBHOOK_SECRET`.
+4. **Repository permissions:**
+   - Issues: **Read and write**
+   - Pull requests: **Read and write**
+   - Contents: **Read-only**
+   - Metadata: Read-only (mandatory)
+5. **Subscribe to events:** `Issue comment`. You can also subscribe to `Pull request` and `Issues` now; they're reserved for future auto-review and triage.
+6. Create the App, note the **App ID**, and generate a **private key** (`.pem`).
+7. Install the App on the repositories you want.
+
+### 2. Configure the server
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `APP_ID` | yes | | GitHub App id. |
+| `PRIVATE_KEY` | yes | | PEM contents. Literal `\n` sequences are unescaped. |
+| `WEBHOOK_SECRET` | yes | | Webhook secret from step 3. |
+| `ENCRYPTION_KEY` | yes | | Passphrase used to encrypt stored provider keys (AES-256-GCM, key derived with scrypt). |
+| `DB_PATH` | | `./openbot.db` | SQLite database. Put it on a persistent volume. |
+| `OPENCODE_BIN` | | `opencode` | Path to the OpenCode CLI. |
+| `OPENCODE_VERSION` | | `2.6.1` | Expected CLI version. |
+| `JOB_TIMEOUT_MS` | | `900000` | Agent timeout (15 min). Jobs stuck longer than 4× this are requeued at boot. |
+| `CONCURRENCY_PER_INSTALL` | | `1` | Parallel jobs per installation. |
+| `INSTALL_BUDGET_PER_DAY` | | `50` | Runs per installation per UTC day. |
+| `PORT` | | `3000` | HTTP port. |
+
+The operator installs the OpenCode CLI (pinned version, checksum-verified) and `git` on the host.
+
+### 3. Store provider keys
+
+Provider keys are stored per installation, encrypted in SQLite. Any variable names are accepted, for example `{ "ANTHROPIC_API_KEY": "..." }` or `{ "OPENCODE_API_KEY": "..." }`, and the [universal key](#option-b-the-universal-key-opencode_api_key) rules apply. There's no admin UI yet; seed keys with `Store.setProviderEnv(installationId, env)` from `packages/app`.
+
+### 4. Run it
+
+```bash
 pnpm install
-pnpm test                          # vitest across all workspaces
-pnpm build                         # compiles core, then app (tsc -p per package)
-pnpm --filter @openbot/app dev     # tsx watch src/index.ts — the webhook service
-```
-
-The plain Node equivalent of the dev script (after `pnpm build`) is:
-
-```sh
+pnpm build
 node packages/app/dist/index.js
 ```
 
-Point the app's webhook URL (step 3 of the walkthrough) at this process, exported with the required environment variables, for example:
+Endpoints:
 
-```sh
-export APP_ID=123456
-export PRIVATE_KEY="$(cat openbot-dev.pem)"
-export WEBHOOK_SECRET=...           # same value as in the app settings
-export ENCRYPTION_KEY=...           # e.g. openssl rand -hex 32
-pnpm --filter @openbot/app dev
+| Method & path | Purpose |
+| --- | --- |
+| `POST /` | GitHub webhooks (signature-verified). |
+| `GET /healthz` | Returns `200 ok`. |
+| `GET /setup`, `GET /` | Post-install landing pages. |
+
+Deploy it behind TLS as a single process. Budgets reset at 00:00 UTC.
+
+---
+
+## How a run works
+
+1. **Receive.** The Action reads the event payload. The App verifies the webhook signature.
+2. **Filter.** Bot authors and non-commands are ignored, and the command is parsed.
+3. **Write gate.** The commenter must have admin, maintain or write permission.
+4. **Config.** `.github/openbot.yml` is loaded from the trusted branch. Disabled modes stop here silently. The Action also stops here, with guidance, if `model` is missing.
+5. **Budgets (App).** The installation and per-repo daily budgets are checked. When a budget runs out, openbot replies once per day.
+6. **Queue (App).** The job is stored in SQLite and processed FIFO per installation. Interrupted jobs are requeued at boot.
+7. **Workspace.** For PRs, openbot makes a shallow clone of the base repository, fetches `refs/pull/N/head`, checks out the exact head SHA, and removes symlinks. Issues get an empty workspace.
+8. **Prompt.** openbot builds the prompt from PR metadata, comments, and the diff (capped at `max_diff_bytes`, with a truncation note), plus the review or `/oc` instructions. Everything taken from GitHub is marked as untrusted data.
+9. **Agent.** It runs `opencode run --model <model> --standalone --format json <prompt>` in a hardened environment (see below), and kills the agent at the timeout.
+10. **Parse and sanitize.** openbot reads the JSON event stream and takes the final assistant message. If it contains a provider key verbatim, the job fails. Anything that looks like a secret is replaced with `[REDACTED]`.
+11. **Post.** `/review` gets a structured review with inline comments (or the plain-text fallback). `/oc` gets a comment.
+12. **On failure.** The Action posts a short failure notice (see below) and fails the workflow. The App logs the failure and marks the job failed.
+
+---
+
+## Security model
+
+- **Read-only agent.** The inline OpenCode config denies `bash`, `edit`, `write` and `webfetch`. The agent can only read the workspace.
+- **Isolated config.** `OPENCODE_PURE=1`, `OPENCODE_DISABLE_PROJECT_CONFIG=1` and `OPENCODE_DISABLE_EXTERNAL_SKILLS=1` stop a PR from shipping its own OpenCode config, agents, plugins or skills. openbot's inline config is applied last.
+- **Minimal environment.** The agent gets only `PATH`, `HOME`, `LANG`, `TMPDIR`, `SYSTEMROOT`, the forwarded provider variables, and the hardening flags. Nothing starting with `GITHUB` reaches it, including the GitHub token.
+- **Trusted config.** `.github/openbot.yml` is never read from the PR head.
+- **Untrusted input.** PR titles, bodies, comments and diffs are fenced and labelled as untrusted data in the prompt.
+- **Output sanitizing.** Every reply is scanned before posting. Failure notices never include raw provider error messages, because those sometimes echo part of the key.
+- **Permission gate.** Only collaborators with write access can trigger runs.
+
+---
+
+## Failures and troubleshooting
+
+When a run fails, the Action replies on the PR or issue with a short notice and a link to the workflow run, for example:
+
+> openbot couldn't complete this request (`model_unavailable`): the configured model is unavailable at the provider; try a different `model` in `.github/openbot.yml`
+>
+> See the [workflow run](…) for details.
+
+| Category | Usual cause | Fix |
+| --- | --- | --- |
+| `provider_auth_or_access` | Missing or wrong key (401/403). | Check the secret name and value, and that it's passed in `env:`. Remember the [precedence rules](#option-b-the-universal-key-opencode_api_key). |
+| `provider_rate_limit` | Provider throttling or quota (429). | Retry later or raise your quota. |
+| `model_unavailable` | Unknown model id, end-of-life model (410), or the provider reports it as degraded. | Fix `model`. Run `opencode models` to list valid ids. |
+| `invalid_request` | The provider rejected the request (400/422). | Usually a provider/model mismatch. Try another model. |
+| `network` | DNS failures, connection resets. | Retry. |
+| `unknown` | The agent exited nonzero for an unrecognised reason. | Read the workflow log. |
+| `internal_error` | Anything else, e.g. the agent hit the job timeout, the clone failed, or the sanitizer blocked the output. | Read the workflow log. |
+
+Other checks:
+
+- **No reply at all.** Check that the workflow's `if:` matched, that the commenter has write access, that the mode is enabled, and that the job has `issues: write` and `pull-requests: write`.
+- **"set `model:`" reply.** Add `model: provider/model` to `.github/openbot.yml` on the default branch. Changes on a PR branch are ignored by design.
+- **Review without inline comments.** Either all findings were minor (suggestions and questions go in the summary), the lines were too far from the diff, or GitHub rejected the comments and openbot fell back to the body.
+- **Reproduce locally.** Export your key and run `opencode run --model <model> --format json "say ok"` to check that the model and key work.
+
+---
+
+## Development
+
+Requirements: Node 22 and pnpm (via corepack; the version is pinned in `package.json`).
+
+```bash
+corepack enable
+pnpm install
+pnpm -r test                       # all packages (vitest)
+pnpm -r exec tsc --noEmit -p .     # typecheck
+pnpm build                         # build everything
 ```
 
-Useful endpoints once it is running:
+**Rebuilding the Action bundle.** `packages/action/dist/index.js` is committed because composite actions run it directly. Rebuild it after any change to `core` or `action`, and build core first:
 
-- `GET /healthz` — liveness check, returns `200 ok`.
-- `GET /setup` — HTML tables of the required permissions, webhook events, and environment variables.
-- `GET /` — landing page.
+```bash
+pnpm --filter @openbot/core build
+pnpm --filter ./packages/action build
+```
 
-## Deploy notes
+**Running the App locally:**
 
-- Deploy as a single Node 22 process (`node packages/app/dist/index.js` after `pnpm build`) behind TLS termination; GitHub requires an HTTPS webhook URL, and openbot receives webhooks at `POST /`.
-- Put `DB_PATH` on a persistent volume — the queue, budgets, installation settings, and encrypted provider keys all live in that SQLite file. Budgets reset at 00:00 UTC.
-- Ensure the OpenCode CLI is installed at `OPENCODE_BIN` in the pinned version (checksum-verify the artifact) and is spawnable by the service user; `git` must also be available for workspace cloning.
-- Check `GET /healthz` from your supervisor/load balancer for liveness.
-- Keep `PRIVATE_KEY`, `WEBHOOK_SECRET`, and `ENCRYPTION_KEY` in your platform's secret store; none of them are ever logged, and provider keys additionally never leave the store unencrypted.
+```bash
+export APP_ID=... PRIVATE_KEY="$(cat app.pem)" WEBHOOK_SECRET=... ENCRYPTION_KEY=...
+pnpm --filter @openbot/app dev     # tsx watch
+```
 
- #   T e s t   c h a n g e   f o r   b o t   r e v i e w  
- 
+Use a tunnel (smee.io, ngrok, cloudflared) so GitHub can reach your local port. See `docs/smoke-test-p1.md` for a manual end-to-end checklist.
+
+---
+
+## Repository layout
+
+```
+packages/
+  core/      Shared engine: command parsing, config schema, prompts, workspace prep,
+             OpenCode runner, event parsing, review findings + diff-line mapping,
+             sanitizer, GitHub posting.
+    src/commands.ts          slash-command parser
+    src/config/              .github/openbot.yml schema + loader
+    src/prompts/             review.ts (/review) and oc.ts (/oc) prompt builders
+    src/runner/config.ts     inline OpenCode config, universal key, hardened env
+    src/engine.ts            runReadJob: workspace → agent → parse → sanitize → post
+    src/review/findings.ts   parse/normalize findings, verdict line, review rendering
+    src/review/diff-lines.ts commentable lines from unified diffs
+    src/poster/post.ts       PR reviews (with inline comments) and issue comments
+  action/    Composite GitHub Action (action.yml, src/, committed dist/index.js)
+    src/provider-env.ts      which env vars are forwarded to the agent
+    src/failure.ts           failure notice posted on errors
+  app/       GitHub App webhook server: SQLite store, queue, budgets, encrypted keys
+docs/        Design spec, phase plans, smoke test
+.github/     This repo's own openbot workflow and config
+```
+
+Design background lives in `docs/superpowers/specs/2026-12-17-openbot-design.md`.

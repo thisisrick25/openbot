@@ -58,6 +58,8 @@ export interface OctokitLike {
       pull_number: number;
       body: string;
       event: "COMMENT";
+      commit_id?: string;
+      comments?: ReviewComment[];
     }): Promise<{ data: { html_url?: string } }>;
   };
   issues: {
@@ -77,6 +79,14 @@ export interface OctokitLike {
   };
   /** Raw request escape hatch (used for the diff media-type fetch). */
   request(route: string, params?: Record<string, unknown>): Promise<{ data: any }>;
+}
+
+/** One inline review comment on the new (RIGHT) side of a PR diff. */
+export interface ReviewComment {
+  path: string;
+  line: number;
+  side: "RIGHT";
+  body: string;
 }
 
 /** Repo-level configuration (`.openbot.yml`), validated with zod later. */
