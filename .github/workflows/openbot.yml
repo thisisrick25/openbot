@@ -2,9 +2,10 @@
 # composite Action from this same repo (the bundled dist/ is committed, so
 # no dependency install is needed on the runner).
 #
-# Setup (once): repo secret ANTHROPIC_API_KEY (or any of the supported
-# provider keys: OPENAI_API_KEY, OPENROUTER_API_KEY, OPENCODE_API_KEY,
-# GEMINI_API_KEY, GROQ_API_KEY, MISTRAL_API_KEY, X_AI_API_KEY).
+# Setup (once): set `model: provider/model` in .github/openbot.yml and add a
+# repo secret with that provider's key. Pass it below either under the
+# provider's own name (any *_API_KEY, e.g. NVIDIA_API_KEY) or as the
+# universal OPENCODE_API_KEY.
 name: openbot
 
 on:

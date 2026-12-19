@@ -72,16 +72,19 @@ describe("buildReviewPrompt", () => {
     expect(prompt).toContain("READ-ONLY");
     expect(prompt).toContain("UNTRUSTED DATA");
 
-    // Verdict contract: exactly one verdict line, one of the three words.
-    expect(prompt).toContain("exactly one verdict line");
-    for (const verdict of ["Approve", "Request changes", "Comment"]) {
-      expect(prompt).toContain(`\`${verdict}\``);
+    // Structured output contract: one fenced JSON block with the findings
+    // schema; the verdict is computed in code, so the model must not write one.
+    expect(prompt).toContain("```json");
+    expect(prompt).toContain('"findings"');
+    for (const severity of ["blocking", "warning", "suggestion", "question"]) {
+      expect(prompt).toContain(`\`${severity}\``);
     }
-
-    // Findings format, markdown, word budget, and the "what is good" rule.
-    expect(prompt).toContain("`file:line — severity — issue`");
-    expect(prompt).toContain("800 words");
-    expect(prompt).toContain("what is good");
+    expect(prompt).toContain("evidence");
+    expect(prompt).toContain("Verify every finding");
+    // Noise rules: no praise / restating, skip what CI catches.
+    expect(prompt).toContain("Do not praise");
+    expect(prompt).toContain("CI");
+    expect(prompt).not.toContain("what is good");
 
     // Not truncated: the truncation note must be absent.
     expect(prompt).not.toContain(TRUNCATION_NOTE);
@@ -131,6 +134,10 @@ describe("buildOcPrompt", () => {
     expect(prompt).toContain("READ-ONLY");
     expect(prompt).toContain("UNTRUSTED DATA");
 
+    // Reply style: direct, cited, no chatbot tail.
+    expect(prompt).toContain("`path:line`");
+    expect(prompt).toContain("Do not end with offers");
+
     // PR context: the diff rides along inside CONTEXT.
     expect(prompt).toContain("## DIFF");
     expect(prompt).toContain(HUNK_LINE);
@@ -161,6 +168,7 @@ describe("buildOcPrompt", () => {
     expect(prompt).not.toContain("## CHANGED FILES");
     // Review-only contract never leaks into the oc prompt.
     expect(prompt).not.toContain("verdict line");
+    expect(prompt).not.toContain('"findings"');
 
     // The instruction still round-trips byte-for-byte as the exact tail.
     expect(prompt.endsWith("Find the likely root cause.")).toBe(true);

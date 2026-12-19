@@ -37,31 +37,7 @@ import type { OctokitLike, RunMeta } from "@openbot/core";
 import { parseEventFile } from "./event.js";
 import type { ActionEvent } from "./event.js";
 import { failureNotice, workflowRunUrl } from "./failure.js";
-
-/** Provider keys this action understands (workflow-secret env vars only). */
-const PROVIDER_ENV_VARS = [
-  "ANTHROPIC_API_KEY",
-  "OPENAI_API_KEY",
-  "OPENROUTER_API_KEY",
-  "OPENCODE_API_KEY",
-  "GEMINI_API_KEY",
-  "GROQ_API_KEY",
-  "MISTRAL_API_KEY",
-  "X_AI_API_KEY",
-  "NVIDIA_API_KEY",
-] as const;
-
-/** Collect non-empty provider key env vars into the engine's providerEnv. */
-function collectProviderEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const name of PROVIDER_ENV_VARS) {
-    const value = process.env[name];
-    if (typeof value === "string" && value.length > 0) {
-      env[name] = value;
-    }
-  }
-  return env;
-}
+import { collectProviderEnv } from "./provider-env.js";
 
 /** Post the "addressed to us but can't run" guidance reply. */
 async function postGuidance(octo: OctokitLike, event: ActionEvent, reason: string): Promise<void> {
@@ -72,6 +48,17 @@ async function postGuidance(octo: OctokitLike, event: ActionEvent, reason: strin
     body: `openbot: ${reason}\n\n_Inline config in effect: \`${buildInlineConfig()}\` (read-only)._`,
   });
 }
+
+const MISSING_MODEL_GUIDANCE = [
+  "no model is configured. Add a `model:` line to `.github/openbot.yml` on the",
+  "default branch, in OpenCode's `provider/model` form, for example:",
+  "",
+  "```yaml",
+  "model: anthropic/claude-sonnet-4-5",
+  "```",
+  "",
+  "and pass that provider's key (or `OPENCODE_API_KEY`) as a secret in the workflow `env:`.",
+].join("\n");
 
 async function main(): Promise<void> {
   const eventPath = process.env.GITHUB_EVENT_PATH;
@@ -112,6 +99,18 @@ async function main(): Promise<void> {
   // 4) Mode gate.
   if (!config.modes[parsed.kind]) return;
 
+  // 4b) A model is required: without one the CLI picks its own default,
+  //     which rarely matches the key the workflow provides.
+  if (config.model.trim() === "") {
+    await octo.issues.createComment({
+      owner: event.owner,
+      repo: event.repo,
+      issue_number: event.number,
+      body: `openbot: ${MISSING_MODEL_GUIDANCE}`,
+    });
+    return;
+  }
+
   // 5) Run the read-only engine; post is handled inside.
   const meta: RunMeta = {
     runId: randomUUID(), installId: 0,
@@ -135,7 +134,7 @@ async function main(): Promise<void> {
       octokit: octo,
       meta,
       config,
-      settings: { providerEnv: collectProviderEnv() },
+      settings: { providerEnv: collectProviderEnv(process.env) },
       installationToken: token,
       repoCloneUrl: event.cloneUrl || undefined,
       jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : undefined,

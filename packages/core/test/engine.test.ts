@@ -85,7 +85,9 @@ const FAKE_RUN_SOURCE = [
   "}",
   "const key = process.env.ANTHROPIC_API_KEY;",
   'const leak = process.env.ENGINE_FAKE_LEAK === "leak" && typeof key === "string" ? key : "";',
-  'const text = leak === "" ? "engine-fake-final-text" : "leaking " + leak;',
+  "const textFile = process.env.ENGINE_FAKE_TEXT_FILE;",
+  'const base = textFile ? fs.readFileSync(textFile, "utf8") : "engine-fake-final-text";',
+  'const text = leak === "" ? base : "leaking " + leak;',
   'process.stdout.write(JSON.stringify({ type: "text", part: { text } }) + "\\n");',
   'if (process.env.ENGINE_FAKE_STDERR) process.stderr.write(process.env.ENGINE_FAKE_STDERR);',
   'if (process.env.ENGINE_FAKE_EXIT_CODE) process.exitCode = Number(process.env.ENGINE_FAKE_EXIT_CODE);',
@@ -407,6 +409,102 @@ describe("runReadJob", () => {
       await rm(dir, { recursive: true, force: true });
       await expectNoLeftoverWorkspaces(before);
     }
+  });
+
+  describe("structured /review output (no git needed)", () => {
+    const HUNK_DIFF = [
+      "diff --git a/src/engine.ts b/src/engine.ts",
+      "--- a/src/engine.ts",
+      "+++ b/src/engine.ts",
+      "@@ -1,1 +1,2 @@",
+      " const a = 1;",
+      "+const answer = 42;",
+      "",
+    ].join("\n");
+    const REVIEW_TEXT = [
+      "Looked at the change.",
+      "",
+      "```json",
+      JSON.stringify({
+        summary: "One real problem.",
+        findings: [
+          {
+            path: "src/engine.ts",
+            line: 2,
+            severity: "warning",
+            title: "Magic number",
+            body: "42 is unexplained.",
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    async function runStructured(
+      runId: string,
+      createReview: (params: unknown) => unknown,
+    ): Promise<{ calls: ReturnType<typeof mockOctokit>["calls"]; outcome: unknown }> {
+      const { octokit, calls } = mockOctokit({
+        ...prHandlers("cafef00d", "unused"),
+        diffRequest: () => ({ data: HUNK_DIFF }),
+        createReview,
+      });
+      const dir = await mkdtemp(join(tmpdir(), "openbot-structured-test-"));
+      const ws = join(dir, "ws");
+      await mkdir(ws, { recursive: true });
+      await writeFile(join(ws, "run"), FAKE_RUN_SOURCE, "utf8");
+      const textFile = join(dir, "review.txt");
+      await writeFile(textFile, REVIEW_TEXT, "utf8");
+      try {
+        const outcome = await runReadJob({
+          octokit,
+          meta: prMeta(runId),
+          config: DEFAULT_REPO_CONFIG,
+          settings: { providerEnv: { ENGINE_FAKE_TEXT_FILE: textFile } },
+          installationToken: INSTALL_TOKEN,
+          workspaceDir: ws,
+        });
+        return { calls, outcome };
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+
+    it("posts the computed verdict with warnings as inline comments pinned to the head SHA", async () => {
+      const { calls, outcome } = await runStructured("run-structured", () => ({
+        data: { html_url: "https://example.test/review/structured" },
+      }));
+      expect(outcome).toEqual({ posted: true, htmlUrl: "https://example.test/review/structured" });
+      expect(calls.createReview).toHaveLength(1);
+      const review = calls.createReview[0] as unknown as {
+        body: string;
+        commit_id?: string;
+        comments?: Array<{ path: string; line: number; side: string; body: string }>;
+      };
+      expect(review.body.startsWith("**Review:** 1 finding (1 warning).")).toBe(true);
+      expect(review.body).toContain("One real problem.");
+      expect(review.body).not.toContain("```json");
+      expect(review.body).toMatch(footerRegex("review", "run-structured"));
+      expect(review.commit_id).toBe("cafef00d");
+      expect(review.comments).toHaveLength(1);
+      expect(review.comments?.[0]).toMatchObject({ path: "src/engine.ts", line: 2, side: "RIGHT" });
+      expect(review.comments?.[0]?.body.startsWith("**[WARNING]** Magic number")).toBe(true);
+    });
+
+    it("retries without inline comments when GitHub rejects them with 422", async () => {
+      let attempt = 0;
+      const { calls, outcome } = await runStructured("run-structured-422", () => {
+        attempt += 1;
+        if (attempt === 1) throw Object.assign(new Error("Unprocessable Entity"), { status: 422 });
+        return { data: { html_url: "https://example.test/review/flat" } };
+      });
+      expect(outcome).toEqual({ posted: true, htmlUrl: "https://example.test/review/flat" });
+      expect(calls.createReview).toHaveLength(2);
+      const retry = calls.createReview[1] as unknown as { body: string; comments?: unknown[] };
+      expect(retry.comments).toBeUndefined();
+      expect(retry.body).toContain("Magic number");
+      expect(retry.body).toContain("`src/engine.ts:2`");
+    });
   });
 
   describe("mode gate and malformed jobs (no git needed)", () => {

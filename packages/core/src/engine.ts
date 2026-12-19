@@ -9,6 +9,8 @@ import { parseEventStream } from "./parser/events.js";
 import { postIssueComment, postPrReview, withFooter } from "./poster/post.js";
 import { buildOcPrompt } from "./prompts/oc.js";
 import { buildReviewPrompt } from "./prompts/review.js";
+import { commentableLines } from "./review/diff-lines.js";
+import { parseReviewOutput, renderReview, type ReviewOutput } from "./review/findings.js";
 import { buildAgentEnv } from "./runner/config.js";
 import { runAgent } from "./runner/run.js";
 import { assertNoConfiguredSecrets, sanitizeText } from "./sanitize/secrets.js";
@@ -16,6 +18,38 @@ import type { IssueContext, OctokitLike, Outcome, PrContext, RepoConfig, RunMeta
 import { prepareWorkspace } from "./workspace/clone.js";
 
 const log = makeLogger("engine");
+
+/**
+ * Post a parsed review: inline comments on commentable diff lines, the rest
+ * in the summary body. GitHub rejects the whole review (422) if any inline
+ * comment cannot be placed, so on 422 retry once with every finding in the
+ * body and no inline comments.
+ */
+async function postStructuredReview(
+  octokit: OctokitLike,
+  ref: { owner: string; repo: string; number: number },
+  output: ReviewOutput,
+  prContext: PrContext,
+  meta: RunMeta,
+  durationMs: number,
+): Promise<string> {
+  const rendered = renderReview(output, commentableLines(prContext));
+  try {
+    return await postPrReview(octokit, ref, withFooter(rendered.body, meta, durationMs), {
+      commitId: prContext.headSha,
+      comments: rendered.comments,
+    });
+  } catch (err) {
+    const status = (err as { status?: unknown } | null)?.status;
+    if (status !== 422 || rendered.comments.length === 0) throw err;
+    log.warn(
+      { runId: meta.runId, inlineComments: rendered.comments.length },
+      "engine: inline review comments rejected; retrying with findings in the body",
+    );
+    const flat = renderReview(output, new Map());
+    return postPrReview(octokit, ref, withFooter(flat.body, meta, durationMs));
+  }
+}
 
 export type AgentFailureCategory =
   | "provider_auth_or_access"
@@ -221,7 +255,7 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
         safePrompt,
       ],
       cwd: workspace,
-      env: buildAgentEnv({ providerEnv: input.settings.providerEnv }),
+      env: buildAgentEnv({ providerEnv: input.settings.providerEnv, model: input.config.model }),
       timeoutMs,
     });
 
@@ -248,12 +282,22 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
 
     // 6) Footer + post: PR → COMMENT review, issue → comment.
     const durationMs = Date.now() - startedAt;
-    const body = withFooter(sanitized, meta, durationMs);
     const ref = { owner: meta.owner, repo: meta.repo, number: meta.number };
-    const htmlUrl =
-      prContext !== undefined
-        ? await postPrReview(octokit, ref, body)
-        : await postIssueComment(octokit, ref, body);
+    let htmlUrl: string;
+    if (prContext === undefined) {
+      htmlUrl = await postIssueComment(octokit, ref, withFooter(sanitized, meta, durationMs));
+    } else {
+      // A /review run asks the model for structured findings. When they parse,
+      // the verdict line and layout are computed here (not by the model) and
+      // blocking/warning findings become inline comments. Anything else
+      // (an /oc run, or a review whose JSON did not parse) is posted as text.
+      const structured = meta.command === "review" ? parseReviewOutput(sanitized) : null;
+      if (structured === null) {
+        htmlUrl = await postPrReview(octokit, ref, withFooter(sanitized, meta, durationMs));
+      } else {
+        htmlUrl = await postStructuredReview(octokit, ref, structured, prContext, meta, durationMs);
+      }
+    }
 
     log.info(
       { runId: meta.runId, kind: meta.kind, number: meta.number, durationMs },

@@ -114,6 +114,24 @@ describe("postPrReview", () => {
     });
   });
 
+  it("attaches inline comments pinned to the reviewed commit when given", async () => {
+    const createReview = vi.fn(() => Promise.resolve({ data: { html_url: "u" } }));
+    const octokit = makeReviewOctokit(createReview);
+    const comments = [{ path: "a.ts", line: 3, side: "RIGHT" as const, body: "**[WARNING]** x" }];
+
+    await postPrReview(octokit, PR, "body", { commitId: "abc123", comments });
+
+    expect(createReview).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "widgets",
+      pull_number: 7,
+      event: "COMMENT",
+      body: "body",
+      commit_id: "abc123",
+      comments,
+    });
+  });
+
   it("returns an empty html_url when the review response has none", async () => {
     const createReview = vi.fn(() => Promise.resolve({ data: {} }));
     const octokit = makeReviewOctokit(createReview);
