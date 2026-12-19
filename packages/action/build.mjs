@@ -15,10 +15,9 @@ await build({
   target: "node22",
   format: "esm",
   outfile: "dist/index.js",
-  // Externalize pino (uses require("node:os") etc.) and Node built-ins
-  // so they resolve at runtime via import, not bundled require (breaks in ESM).
+  // Bundle everything INCLUDING pino (dependencies installed at runtime).
+  // Only externalize Node built-ins so pino's require("node:os") resolves at runtime.
   external: [
-    "pino",
     "node:os",
     "node:fs",
     "node:fs/promises",
