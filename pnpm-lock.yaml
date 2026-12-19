@@ -197,6 +197,9 @@ importers:
       '@openbot/core':
         specifier: workspace:*
         version: link:../core
+      pino:
+        specifier: 10.4.0
+        version: 10.4.0
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
