@@ -48,7 +48,7 @@ esac
 # Source of truth for each entry: the SHA256SUMS asset of the corresponding
 # v<VERSION> release on https://github.com/anomalyco/opencode/releases,
 # cross-checked against the GitHub release API's per-asset `digest` field.
-# Keys are "<OS>-<ARCH>"; the non-baseline glibc tarball is the default.
+# Checksum variable keys are "<OS>_<ARCH>"; the non-baseline glibc tarball is the default.
 # shellcheck disable=SC2034  # used via eval below
 PINNED_SHA256_opencode_2_6_1_linux_x64="90802c57ae6c1aab322744314812c9ca4c9aee5ea994d3f79d55d48036e5ea02"
 # shellcheck disable=SC2034
@@ -59,7 +59,7 @@ PINNED_SHA256_opencode_2_6_1_linux_arm64="cbd33246b6e4766fc9f0fc6eae5617fbe9dc92
 # 2.6.1 -> 2_6_1 (dots are invalid in identifier names); `tr` keeps this
 # runnable under plain POSIX sh as well as bash.
 version_num="$(printf '%s' "$VERSION" | tr '.' '_')"
-key="${OS}-${ARCH}"
+key="${OS}_${ARCH}"
 var_name="PINNED_SHA256_opencode_${version_num}_${key}"
 
 # Indirect expansion: eval on a single-quoted template whose only dynamic
