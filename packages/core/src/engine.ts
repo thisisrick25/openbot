@@ -165,6 +165,10 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
           ? buildReviewPrompt(prContext, config)
           : buildOcPrompt(prContext, meta.prompt ?? "", config)
         : buildOcPrompt(issueContext as IssueContext, meta.prompt ?? "", config);
+    // GitHub diffs and comments can contain NULs (for example, a UTF-16 file
+    // committed as text). OS process arguments cannot, so preserve their
+    // presence as a visible marker before passing the prompt to spawn().
+    const safePrompt = prompt.replaceAll("\u0000", "␀");
 
     const cmd = process.env.OPENCODE_BIN ?? "opencode";
     const timeoutMs = input.jobTimeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
@@ -179,7 +183,7 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
         "--standalone",
         "--format",
         "json",
-        prompt,
+        safePrompt,
       ],
       cwd: workspace,
       env: buildAgentEnv({ providerEnv: input.settings.providerEnv }),

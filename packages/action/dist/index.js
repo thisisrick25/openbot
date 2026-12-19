@@ -24738,11 +24738,22 @@ async function runReadJob(input2) {
       });
     }
     const prompt = prContext !== void 0 ? meta3.command === "review" ? buildReviewPrompt(prContext, config2) : buildOcPrompt(prContext, meta3.prompt ?? "", config2) : buildOcPrompt(issueContext, meta3.prompt ?? "", config2);
+    const safePrompt = prompt.replaceAll("\0", "\u2400");
     const cmd = process.env.OPENCODE_BIN ?? "opencode";
     const timeoutMs = input2.jobTimeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
     const run = await runAgent({
       cmd,
-      args: ["run", "--standalone", "--format", "json", prompt],
+      args: [
+        "run",
+        // Model selection comes from repo config (`model: provider/model` in
+        // .github/openbot.yml); omitted entirely when unset so the CLI's own
+        // default applies.
+        ...input2.config.model ? ["--model", input2.config.model] : [],
+        "--standalone",
+        "--format",
+        "json",
+        safePrompt
+      ],
       cwd: workspace,
       env: buildAgentEnv({ providerEnv: input2.settings.providerEnv }),
       timeoutMs

@@ -487,6 +487,37 @@ describe("runReadJob", () => {
       expect(await readdir(ws)).toEqual(["run"]);
     });
 
+    it("escapes NUL bytes from PR context before spawning the agent", async () => {
+      const dir = needRoot();
+      const ws = join(dir, "nul-workspace");
+      await mkdir(ws, { recursive: true });
+      await writeFile(join(ws, "run"), FAKE_RUN_SOURCE, "utf8");
+      const outfile = join(dir, "nul-env-dump.json");
+      const { octokit } = mockOctokit({
+        ...prHandlers("deadbeef", "https://example.test/review/nul"),
+        diffRequest: () => ({ data: "diff --git a/readme.txt b/readme.txt\n+before\u0000after\n" }),
+      });
+
+      const outcome = await runReadJob({
+        octokit,
+        meta: prMeta("run-nul-context"),
+        config: DEFAULT_REPO_CONFIG,
+        settings: {
+          providerEnv: {
+            ANTHROPIC_API_KEY: "sk-ant-nul-test-key-00000001",
+            ENGINE_FAKE_OUTFILE: outfile,
+          },
+        },
+        installationToken: INSTALL_TOKEN,
+        workspaceDir: ws,
+      });
+
+      expect(outcome).toEqual({ posted: true, htmlUrl: "https://example.test/review/nul" });
+      const dumped = JSON.parse(await readFile(outfile, "utf8")) as { argv: string[] };
+      expect(dumped.argv[3]).toContain("before␀after");
+      expect(dumped.argv[3]).not.toContain("\u0000");
+    });
+
     it("(d) issue path posts an issue comment with sanitized text and footer", async () => {
       const dir = needRoot();
       const ws = join(dir, "issue-workspace");
