@@ -51,7 +51,14 @@ export async function parseEventFile(eventPath: string): Promise<ActionEvent | n
   } catch {
     return null;
   }
-  return parseEventPayload(payload);
+  // The payload JSON does NOT carry the event name — GitHub provides it via
+  // the GITHUB_EVENT_NAME env var. Inject it so parseEventPayload can route.
+  if (typeof payload !== "object" || payload === null) return null;
+  const withEvent = {
+    ...(payload as Record<string, unknown>),
+    event: process.env.GITHUB_EVENT_NAME ?? "",
+  };
+  return parseEventPayload(withEvent);
 }
 
 /** Pure variant of {@link parseEventFile} over an in-memory payload. */

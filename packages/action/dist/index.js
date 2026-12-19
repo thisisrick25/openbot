@@ -24775,7 +24775,12 @@ async function parseEventFile(eventPath) {
   } catch {
     return null;
   }
-  return parseEventPayload(payload);
+  if (typeof payload !== "object" || payload === null) return null;
+  const withEvent = {
+    ...payload,
+    event: process.env.GITHUB_EVENT_NAME ?? ""
+  };
+  return parseEventPayload(withEvent);
 }
 function parseEventPayload(payload) {
   if (typeof payload !== "object" || payload === null) return null;
