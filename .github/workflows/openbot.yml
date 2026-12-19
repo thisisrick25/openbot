@@ -31,4 +31,4 @@ jobs:
           persist-credentials: false
       - uses: thisisrick25/openbot/packages/action@main
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
