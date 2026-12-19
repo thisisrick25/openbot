@@ -28,6 +28,12 @@ runs:
       shell: bash
       working-directory: ${{ github.action_path }}
 
+    - name: Install pinned OpenCode CLI
+      run: sudo bash "$GITHUB_ACTION_PATH/../../scripts/install-opencode.sh" "$OPENCODE_VERSION" linux x64
+      shell: bash
+      env:
+        OPENCODE_VERSION: "2.6.1"
+
     - name: Run openbot
       run: node dist/index.js
       shell: bash
