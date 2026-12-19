@@ -24285,12 +24285,32 @@ function buildOcPrompt(ctx, prompt, config2) {
 
 // ../core/dist/runner/config.js
 var DENIED_TOOLS = ["bash", "edit", "write", "webfetch"];
-function buildInlineConfig() {
+function buildInlineConfig(providerEnv = {}) {
   const permission = {};
   for (const tool of DENIED_TOOLS) {
     permission[tool] = "deny";
   }
-  return JSON.stringify({ permission });
+  const config2 = { permission };
+  if (typeof providerEnv.NVIDIA_API_KEY === "string" && providerEnv.NVIDIA_API_KEY.trim() !== "") {
+    config2.providers = {
+      nim: {
+        name: "NVIDIA NIM",
+        env: ["NVIDIA_API_KEY"],
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: { baseURL: "https://integrate.api.nvidia.com/v1" },
+        body: {
+          chat_template_kwargs: { enable_thinking: true, force_nonempty_content: true }
+        },
+        models: {
+          "nemotron-3-ultra-550b-a55b": {
+            name: "Nemotron 3 Ultra 550B A55B",
+            modelID: "nvidia/nemotron-3-ultra-550b-a55b"
+          }
+        }
+      }
+    };
+  }
+  return JSON.stringify(config2);
 }
 var BASE_ENV_ALLOWLIST = ["PATH", "HOME", "LANG", "TMPDIR", "SYSTEMROOT"];
 function buildAgentEnv(opts) {
@@ -24310,7 +24330,7 @@ function buildAgentEnv(opts) {
   env.OPENCODE_PURE = "1";
   env.OPENCODE_DISABLE_PROJECT_CONFIG = "1";
   env.OPENCODE_DISABLE_EXTERNAL_SKILLS = "1";
-  env.OPENCODE_CONFIG_CONTENT = buildInlineConfig();
+  env.OPENCODE_CONFIG_CONTENT = buildInlineConfig(opts.providerEnv);
   return env;
 }
 
@@ -24758,6 +24778,10 @@ async function runReadJob(input2) {
       env: buildAgentEnv({ providerEnv: input2.settings.providerEnv }),
       timeoutMs
     });
+    if (run.exitCode !== 0) {
+      log8.error({ runId: meta3.runId, exitCode: run.exitCode }, "engine: agent exited nonzero");
+      throw new Error(`agent exited with code ${run.exitCode}`);
+    }
     const agent = parseEventStream(run.stdout, run.exitCode);
     const knownSecrets = Object.values(input2.settings.providerEnv);
     assertNoConfiguredSecrets(agent.finalText, knownSecrets);

@@ -36,6 +36,39 @@ describe("buildInlineConfig", () => {
 });
 
 describe("buildAgentEnv", () => {
+  it("adds the NVIDIA NIM custom provider without embedding the API key", () => {
+    const apiKey = "nvapi-unit-test-secret-123456";
+    const env = buildAgentEnv({ providerEnv: { NVIDIA_API_KEY: apiKey } });
+    const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}") as {
+      permission: Record<string, string>;
+      providers?: Record<string, {
+        name: string;
+        env: string[];
+        package: string;
+        settings: { baseURL: string };
+        body: Record<string, unknown>;
+        models: Record<string, { name: string; modelID: string }>;
+      }>;
+    };
+
+    expect(env.NVIDIA_API_KEY).toBe(apiKey);
+    expect(config.permission).toEqual({ bash: "deny", edit: "deny", write: "deny", webfetch: "deny" });
+    expect(config.providers?.nim).toEqual({
+      name: "NVIDIA NIM",
+      env: ["NVIDIA_API_KEY"],
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: { baseURL: "https://integrate.api.nvidia.com/v1" },
+      body: { chat_template_kwargs: { enable_thinking: true, force_nonempty_content: true } },
+      models: {
+        "nemotron-3-ultra-550b-a55b": {
+          name: "Nemotron 3 Ultra 550B A55B",
+          modelID: "nvidia/nemotron-3-ultra-550b-a55b",
+        },
+      },
+    });
+    expect(env.OPENCODE_CONFIG_CONTENT).not.toContain(apiKey);
+  });
+
   it("copies no GITHUB_* variable and lets hardening override provider values", () => {
     const priorToken = process.env.GITHUB_TOKEN;
     process.env.GITHUB_TOKEN = "ghp_unit_test_should_never_propagate";

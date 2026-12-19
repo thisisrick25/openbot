@@ -30,19 +30,37 @@ const DENIED_TOOLS = ["bash", "edit", "write", "webfetch"] as const;
  * Build the inline OpenCode configuration injected as
  * `OPENCODE_CONFIG_CONTENT`.
  *
- * Returns exactly the plan-pinned string
- * `{"permission":{"bash":"deny","edit":"deny","write":"deny","webfetch":"deny"}}`.
- *
- * The key shape is re-verified against the pinned CLI (see `versions.ts`) in
- * Task 17; if the CLI names these permission keys differently, adjust the key
- * names THERE while keeping the deny-all semantics.
+ * The permission block always denies write-capable tools. When NVIDIA NIM
+ * credentials are explicitly provided, add its OpenAI-compatible provider
+ * definition without embedding the credential value in the config.
  */
-export function buildInlineConfig(): string {
+export function buildInlineConfig(providerEnv: Record<string, string> = {}): string {
   const permission: Record<string, string> = {};
   for (const tool of DENIED_TOOLS) {
     permission[tool] = "deny";
   }
-  return JSON.stringify({ permission });
+
+  const config: Record<string, unknown> = { permission };
+  if (typeof providerEnv.NVIDIA_API_KEY === "string" && providerEnv.NVIDIA_API_KEY.trim() !== "") {
+    config.providers = {
+      nim: {
+        name: "NVIDIA NIM",
+        env: ["NVIDIA_API_KEY"],
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: { baseURL: "https://integrate.api.nvidia.com/v1" },
+        body: {
+          chat_template_kwargs: { enable_thinking: true, force_nonempty_content: true },
+        },
+        models: {
+          "nemotron-3-ultra-550b-a55b": {
+            name: "Nemotron 3 Ultra 550B A55B",
+            modelID: "nvidia/nemotron-3-ultra-550b-a55b",
+          },
+        },
+      },
+    };
+  }
+  return JSON.stringify(config);
 }
 
 /** Base allowlist: the only parent-environment keys the agent may inherit. */
@@ -93,7 +111,7 @@ export function buildAgentEnv(opts: BuildAgentEnvOptions): Record<string, string
   env.OPENCODE_PURE = "1";
   env.OPENCODE_DISABLE_PROJECT_CONFIG = "1";
   env.OPENCODE_DISABLE_EXTERNAL_SKILLS = "1";
-  env.OPENCODE_CONFIG_CONTENT = buildInlineConfig();
+  env.OPENCODE_CONFIG_CONTENT = buildInlineConfig(opts.providerEnv);
 
   return env;
 }

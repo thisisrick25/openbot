@@ -53,6 +53,7 @@ const FAKE_RUN_SOURCE = [
   'const leak = process.env.ENGINE_FAKE_LEAK === "leak" && typeof key === "string" ? key : "";',
   'const text = leak === "" ? "engine-fake-final-text" : "leaking " + leak;',
   'process.stdout.write(JSON.stringify({ type: "text", part: { text } }) + "\\n");',
+  'if (process.env.ENGINE_FAKE_EXIT_CODE) process.exitCode = Number(process.env.ENGINE_FAKE_EXIT_CODE);',
 ].join("\n");
 
 /** The exact inline-config contract (Task 6), asserted in the child env dump. */
@@ -516,6 +517,35 @@ describe("runReadJob", () => {
       const dumped = JSON.parse(await readFile(outfile, "utf8")) as { argv: string[] };
       expect(dumped.argv[3]).toContain("before␀after");
       expect(dumped.argv[3]).not.toContain("\u0000");
+    });
+
+    it("fails closed and posts nothing when the agent exits nonzero", async () => {
+      const dir = needRoot();
+      const ws = join(dir, "nonzero-workspace");
+      await mkdir(ws, { recursive: true });
+      await writeFile(join(ws, "run"), FAKE_RUN_SOURCE, "utf8");
+      const { octokit, calls } = mockOctokit(
+        prHandlers("deadbeef", "https://example.test/review/nonzero"),
+      );
+
+      await expect(
+        runReadJob({
+          octokit,
+          meta: prMeta("run-nonzero-exit"),
+          config: DEFAULT_REPO_CONFIG,
+          settings: {
+            providerEnv: {
+              ANTHROPIC_API_KEY: "sk-ant-nonzero-test-key-00000001",
+              ENGINE_FAKE_EXIT_CODE: "7",
+            },
+          },
+          installationToken: INSTALL_TOKEN,
+          workspaceDir: ws,
+        }),
+      ).rejects.toThrow("agent exited with code 7");
+
+      expect(calls.createReview).toEqual([]);
+      expect(calls.createComment).toEqual([]);
     });
 
     it("(d) issue path posts an issue comment with sanitized text and footer", async () => {

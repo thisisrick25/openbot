@@ -190,6 +190,13 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
       timeoutMs,
     });
 
+    if (run.exitCode !== 0) {
+      // Fail closed: never publish partial or empty output from a failed run.
+      // Do not include stdout/stderr here; they may contain sensitive data.
+      log.error({ runId: meta.runId, exitCode: run.exitCode }, "engine: agent exited nonzero");
+      throw new Error(`agent exited with code ${run.exitCode}`);
+    }
+
     const agent = parseEventStream(run.stdout, run.exitCode);
 
     // 5) Sanitize gate — order matters. The RAW output is hard-gated first:
