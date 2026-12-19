@@ -36773,7 +36773,8 @@ var PROVIDER_ENV_VARS = [
   "GEMINI_API_KEY",
   "GROQ_API_KEY",
   "MISTRAL_API_KEY",
-  "X_AI_API_KEY"
+  "X_AI_API_KEY",
+  "NVIDIA_API_KEY"
 ];
 function collectProviderEnv() {
   const env = {};
@@ -36822,6 +36823,7 @@ async function main() {
   if (!config2.modes[parsed.kind]) return;
   const meta3 = {
     runId: randomUUID(),
+    installId: 0,
     owner: event.owner,
     repo: event.repo,
     kind: event.kind,
@@ -36829,8 +36831,7 @@ async function main() {
     command: parsed.kind,
     model: config2.model,
     triggerUser: event.triggerUser,
-    prompt: parsed.kind === "oc" ? parsed.prompt : void 0,
-    commentId: event.commentId
+    prompt: parsed.kind === "oc" ? parsed.prompt : void 0
   };
   const jobTimeoutRaw = process.env.JOB_TIMEOUT_MS;
   const jobTimeoutMs = jobTimeoutRaw !== void 0 && jobTimeoutRaw !== "" ? Number(jobTimeoutRaw) : void 0;

@@ -47,6 +47,7 @@ const PROVIDER_ENV_VARS = [
   "GROQ_API_KEY",
   "MISTRAL_API_KEY",
   "X_AI_API_KEY",
+  "NVIDIA_API_KEY",
 ] as const;
 
 /** Collect non-empty provider key env vars into the engine's providerEnv. */

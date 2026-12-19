@@ -170,7 +170,17 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
     const timeoutMs = input.jobTimeoutMs ?? DEFAULT_JOB_TIMEOUT_MS;
     const run = await runAgent({
       cmd,
-      args: ["run", "--standalone", "--format", "json", prompt],
+      args: [
+        "run",
+        // Model selection comes from repo config (`model: provider/model` in
+        // .github/openbot.yml); omitted entirely when unset so the CLI's own
+        // default applies.
+        ...(input.config.model ? ["--model", input.config.model] : []),
+        "--standalone",
+        "--format",
+        "json",
+        prompt,
+      ],
       cwd: workspace,
       env: buildAgentEnv({ providerEnv: input.settings.providerEnv }),
       timeoutMs,
