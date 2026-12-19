@@ -153,3 +153,6 @@ Useful endpoints once it is running:
 - Ensure the OpenCode CLI is installed at `OPENCODE_BIN` in the pinned version (checksum-verify the artifact) and is spawnable by the service user; `git` must also be available for workspace cloning.
 - Check `GET /healthz` from your supervisor/load balancer for liveness.
 - Keep `PRIVATE_KEY`, `WEBHOOK_SECRET`, and `ENCRYPTION_KEY` in your platform's secret store; none of them are ever logged, and provider keys additionally never leave the store unencrypted.
+
+ #   T e s t   c h a n g e   f o r   b o t   r e v i e w  
+ 
