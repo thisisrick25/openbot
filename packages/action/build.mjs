@@ -15,8 +15,21 @@ await build({
   target: "node22",
   format: "esm",
   outfile: "dist/index.js",
-  // Inline everything (core included) — the runner never installs node_modules.
-  external: [],
+  // Externalize Node built-ins so pino's require("node:os") etc. resolve
+  // at runtime via import, not bundled require (which breaks in ESM).
+  external: [
+    "node:os",
+    "node:fs",
+    "node:fs/promises",
+    "node:path",
+    "node:crypto",
+    "node:child_process",
+    "node:util",
+    "node:events",
+    "node:url",
+    "node:buffer",
+    "node:stream",
+  ],
   // Keep the bundle deterministic and reviewable.
   minify: false,
   sourcemap: false,
