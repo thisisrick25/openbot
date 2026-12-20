@@ -1,0 +1,20 @@
+{
+  "name": "@openbot/token-exchange",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker that exchanges a GitHub Actions OIDC token for an openbot App installation token.",
+  "scripts": {
+    "test": "vitest run",
+    "dev": "npx wrangler@4 dev",
+    "deploy": "npx wrangler@4 deploy"
+  },
+  "dependencies": {
+    "jose": "^6.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  }
+}

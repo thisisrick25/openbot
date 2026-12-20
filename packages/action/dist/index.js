@@ -1041,8 +1041,8 @@ function isPlainObject2(value) {
 }
 var noop = () => "";
 async function fetchWrapper(requestOptions) {
-  const fetch = requestOptions.request?.fetch || globalThis.fetch;
-  if (!fetch) {
+  const fetch2 = requestOptions.request?.fetch || globalThis.fetch;
+  if (!fetch2) {
     throw new Error(
       "fetch is not set. Please pass a fetch implementation as new Octokit({ request: { fetch }}). Learn more at https://github.com/octokit/octokit.js/#fetch-missing"
     );
@@ -1058,7 +1058,7 @@ async function fetchWrapper(requestOptions) {
   );
   let fetchResponse;
   try {
-    fetchResponse = await fetch(requestOptions.url, {
+    fetchResponse = await fetch2(requestOptions.url, {
       method: requestOptions.method,
       body,
       redirect: requestOptions.request?.redirect,
@@ -25128,6 +25128,60 @@ async function runReadJob(input2) {
   }
 }
 
+// src/app-token.ts
+var OIDC_AUDIENCE = "openbot";
+var TIMEOUT_MS = 1e4;
+async function errorDetail(res) {
+  try {
+    const body = await res.json();
+    if (typeof body.error === "string") return `${res.status}: ${body.error}`;
+  } catch {
+  }
+  return String(res.status);
+}
+async function resolveToken(env, deps = {}) {
+  const fetchImpl = deps.fetch ?? fetch;
+  const log9 = deps.log ?? ((m) => console.log(m));
+  const workflowToken = env.GITHUB_TOKEN ?? "";
+  const fallback = (reason) => {
+    log9(`openbot: posting as github-actions[bot] (${reason})`);
+    return { token: workflowToken, source: "workflow" };
+  };
+  const appUrl = (env.OPENBOT_APP_URL ?? "").trim().replace(/\/+$/, "");
+  if (appUrl === "") return fallback("app-url is empty");
+  const requestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL ?? "";
+  const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? "";
+  if (requestUrl === "" || requestToken === "") {
+    return fallback("add `id-token: write` to the workflow permissions to post as openbot[bot]");
+  }
+  try {
+    const oidcUrl = new URL(requestUrl);
+    oidcUrl.searchParams.set("audience", OIDC_AUDIENCE);
+    const oidcRes = await fetchImpl(oidcUrl, {
+      headers: { authorization: `Bearer ${requestToken}` },
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+    if (!oidcRes.ok) return fallback(`OIDC token request failed with ${oidcRes.status}`);
+    const oidc = (await oidcRes.json()).value;
+    if (typeof oidc !== "string" || oidc === "") return fallback("OIDC token response had no value");
+    const exchangeRes = await fetchImpl(`${appUrl}/token`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${oidc}` },
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+    if (!exchangeRes.ok) {
+      return fallback(`token exchange failed with ${await errorDetail(exchangeRes)}`);
+    }
+    const token = (await exchangeRes.json()).token;
+    if (typeof token !== "string" || token === "") return fallback("token exchange returned no token");
+    log9(`::add-mask::${token}`);
+    log9("openbot: posting as the openbot GitHub App");
+    return { token, source: "app" };
+  } catch (err) {
+    return fallback(`token exchange error: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 // src/event.ts
 import { readFile } from "node:fs/promises";
 async function parseEventFile(eventPath) {
@@ -25271,7 +25325,9 @@ async function main() {
   if (event === null) {
     return;
   }
-  const octo = new Octokit2({ auth: token });
+  if (parseCommand(event.commentBody, event.isPr) === null) return;
+  const { token: authToken } = await resolveToken(process.env);
+  const octo = new Octokit2({ auth: authToken });
   const parsed = parseCommand(event.commentBody, event.isPr);
   if (parsed === null) return;
   if (parsed.kind === "unsupported") {
@@ -25316,7 +25372,7 @@ async function main() {
       meta: meta3,
       config: config2,
       settings: { providerEnv: collectProviderEnv(process.env) },
-      installationToken: token,
+      installationToken: authToken,
       repoCloneUrl: event.cloneUrl || void 0,
       jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : void 0
     });

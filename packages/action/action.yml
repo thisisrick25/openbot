@@ -20,6 +20,16 @@ inputs:
       never forwarded.
     required: false
     default: ""
+  app-url:
+    description: >-
+      URL of the openbot token service. When the workflow grants
+      `id-token: write` and the openbot GitHub App is installed on the
+      repository, the action exchanges the workflow's OIDC token there for an
+      App token and posts as openbot[bot]. Set to "" to always post with
+      GITHUB_TOKEN (github-actions[bot]). Any exchange failure falls back to
+      GITHUB_TOKEN.
+    required: false
+    default: "https://openbot-token.swapnaneel06.workers.dev"
 runs:
   using: "composite"
   steps:
@@ -52,3 +62,4 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         GITHUB_EVENT_PATH: ${{ github.event_path }}
         OPENBOT_EXTRA_ENV: ${{ inputs.env-vars }}
+        OPENBOT_APP_URL: ${{ inputs.app-url }}

@@ -16,6 +16,8 @@ You can run it two ways:
 | **GitHub Action** (`packages/action`) | A composite action that runs inside your own workflow | One repo or a few repos, no server to host |
 | **GitHub App** (`packages/app`) | A webhook server with a job queue, budgets and encrypted key storage | Many repos or orgs, one shared deployment |
 
+With the Action, replies come from `github-actions[bot]` by default. If the openbot GitHub App is also installed, they come from `openbot[bot]` (see [Posting as openbot[bot]](#posting-as-openbotbot)).
+
 ---
 
 ## Contents
@@ -69,6 +71,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
+      id-token: write   # lets openbot post as openbot[bot] (step 4)
     steps:
       - uses: actions/checkout@v4
       - uses: thisisrick25/openbot/packages/action@main
@@ -76,7 +79,9 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-**4. Try it.** Open a pull request and comment `/review`. You can also comment `/oc what does this change break?`.
+**4. (Optional) Install the openbot GitHub App** on the repository. Without it, replies come from `github-actions[bot]`. With it, they come from `openbot[bot]`. See [Posting as openbot[bot]](#posting-as-openbotbot).
+
+**5. Try it.** Open a pull request and comment `/review`. You can also comment `/oc what does this change break?`.
 
 > Pin the action to a commit SHA instead of `@main` if you want reproducible behaviour.
 
@@ -289,6 +294,7 @@ The Action is a composite action. It:
 | Input | Default | Description |
 | --- | --- | --- |
 | `env-vars` | `""` | Extra environment variable **names** (comma or whitespace separated) to forward to the agent, on top of every `*_API_KEY`. Pass the values through `env:`. Never put secret values in inputs. |
+| `app-url` | `https://openbot-token.swapnaneel06.workers.dev` | Base URL of the token-exchange service used to post as the openbot GitHub App. Set it to `""` to always post as `github-actions[bot]`, or to your own deployment's URL (see [Posting as openbot[bot]](#posting-as-openbotbot)). |
 
 ### Environment
 
@@ -305,7 +311,49 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
+  id-token: write   # optional, only needed to post as openbot[bot]
 ```
+
+### Posting as openbot[bot]
+
+GitHub sets a comment's author from the token that posted it. The workflow's `GITHUB_TOKEN` belongs to `github-actions[bot]`. If you want replies from `openbot[bot]`, the Action has to post with a token for the openbot GitHub App.
+
+The Action gets that token without holding the App's private key:
+
+1. The workflow requests a GitHub OIDC token (audience `openbot`). This requires `id-token: write`.
+2. The Action sends it to the token-exchange service (`packages/token-exchange`, a Cloudflare Worker) at `POST <app-url>/token`.
+3. The service checks the token's signature, issuer, and audience against GitHub's published keys. It reads the `repository` claim and confirms the openbot App is installed on that repository.
+4. It returns an installation token scoped to **that one repository** with only `issues: write`, `pull_requests: write`, `contents: read`, and `metadata: read`. The token expires after about an hour.
+5. The Action masks the token in logs and uses it for every GitHub API call in the run.
+
+If any step fails, the Action logs the reason and falls back to `GITHUB_TOKEN`, so the run still finishes as `github-actions[bot]`. Steps fail when:
+
+- `id-token: write` is missing,
+- the App isn't installed on the repository,
+- the service can't be reached, or
+- `app-url` is empty.
+
+Workflows triggered by fork pull requests can't request OIDC tokens. They always fall back.
+
+The service stores nothing and never sees your LLM keys. It only needs the App ID and the App's private key.
+
+#### Running your own token service
+
+You need this if you want your own App name or don't want to depend on the hosted service.
+
+1. Register a GitHub App with the permissions **Issues: Read & write**, **Pull requests: Read & write**, **Contents: Read-only**, and **Metadata: Read-only**. Uncheck *Webhook → Active*, because the token service doesn't need events. Generate a private key and note the App ID.
+2. Deploy the Worker:
+
+   ```bash
+   cd packages/token-exchange
+   npx wrangler@4 login
+   npx wrangler@4 secret put APP_ID            # paste the App ID
+   npx wrangler@4 secret put APP_PRIVATE_KEY < path/to/app.private-key.pem
+   npx wrangler@4 deploy
+   ```
+
+   The `.pem` that GitHub downloads (PKCS#1) works as-is. `GET /healthz` should return `ok`.
+3. Install the App on your repositories and set `app-url: https://<your-worker>.workers.dev` on the Action step.
 
 ### Triggers
 
@@ -479,6 +527,8 @@ packages/
   action/    Composite GitHub Action (action.yml, src/, committed dist/index.js)
     src/provider-env.ts      which env vars are forwarded to the agent
     src/failure.ts           failure notice posted on errors
+    src/app-token.ts         OIDC → openbot App token exchange, GITHUB_TOKEN fallback
+  token-exchange/  Cloudflare Worker: GitHub OIDC token → repo-scoped App token
   app/       GitHub App webhook server: SQLite store, queue, budgets, encrypted keys
 docs/        Design spec, phase plans, smoke test
 .github/     This repo's own openbot workflow and config

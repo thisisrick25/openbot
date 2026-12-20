@@ -4,7 +4,10 @@
  * Deployment model: the bot runs INSIDE the workflow runner — no server, no
  * webhook. GitHub writes the triggering payload to `GITHUB_EVENT_PATH`; the
  * workflow provides `GITHUB_TOKEN` (with `issues: write` + `pull-requests:
- * write`) and provider keys as workflow-secret env vars.
+ * write`) and provider keys as workflow-secret env vars. With
+ * `id-token: write` and the openbot App installed, the Action swaps the
+ * workflow's OIDC token for an App installation token (see app-token.ts) so
+ * replies are posted as openbot[bot]; otherwise it posts with GITHUB_TOKEN.
  *
  * Flow: parse event → parseCommand → (unsupported: guidance reply) →
  * write gate (unconditional, fail closed) → load repo config from the
@@ -34,6 +37,7 @@ import {
 } from "@openbot/core";
 import type { OctokitLike, RunMeta } from "@openbot/core";
 
+import { resolveToken } from "./app-token.js";
 import { parseEventFile } from "./event.js";
 import type { ActionEvent } from "./event.js";
 import { failureNotice, workflowRunUrl } from "./failure.js";
@@ -73,7 +77,14 @@ async function main(): Promise<void> {
     return;
   }
 
-  const octo = new Octokit({ auth: token }) as unknown as Parameters<
+  // Not addressed to us: return before touching the token service.
+  if (parseCommand(event.commentBody, event.isPr) === null) return;
+
+  // Post as openbot[bot] when the App token exchange works; otherwise
+  // fall back to the workflow token (github-actions[bot]).
+  const { token: authToken } = await resolveToken(process.env);
+
+  const octo = new Octokit({ auth: authToken }) as unknown as Parameters<
     typeof runReadJob
   >[0]["octokit"];
 
@@ -135,7 +146,7 @@ async function main(): Promise<void> {
       meta,
       config,
       settings: { providerEnv: collectProviderEnv(process.env) },
-      installationToken: token,
+      installationToken: authToken,
       repoCloneUrl: event.cloneUrl || undefined,
       jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : undefined,
     });
