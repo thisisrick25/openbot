@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 78 42" width="78" height="42" fill="none">
+  <title>bot</title>
+  <path d="M18 30H6V18H18V30Z" fill="#4b5563" />
+  <path d="M18 12H6V30H18V12ZM24 36H0V0H6V6H24V36Z" fill="#f9fafb" />
+  <path d="M48 30H36V18H48V30Z" fill="#4b5563" />
+  <path d="M48 12H36V30H48V12ZM54 36H30V6H54V36Z" fill="#f9fafb" />
+  <path d="M78 30H66V18H78V30Z" fill="#4b5563" />
+  <path d="M60 0H66V6H78V12H66V30H78V36H60V0Z" fill="#f9fafb" />
+</svg>
