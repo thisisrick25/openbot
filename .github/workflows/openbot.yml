@@ -7,7 +7,7 @@
 # provider's own name (any *_API_KEY, e.g. NVIDIA_API_KEY) or as the
 # universal OPENCODE_API_KEY.
 #
-# Replies are posted as openbot[bot] when the openbot GitHub App is installed
+# Replies are posted as openbot-review[bot] when the openbot GitHub App is installed
 # on the repo (the `id-token: write` permission lets the action prove which
 # repo it runs in). Without the App, replies come from github-actions[bot].
 name: openbot

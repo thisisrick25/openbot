@@ -3,7 +3,7 @@
  *
  * Preferred: exchange the workflow's OIDC token with the openbot token
  * service (`OPENBOT_APP_URL`) for an openbot App installation token, so
- * comments appear as `openbot[bot]`. Requires `permissions: id-token: write`
+ * comments appear as `openbot-review[bot]`. Requires `permissions: id-token: write`
  * in the workflow and the openbot App installed on the repository.
  *
  * Fallback: the workflow's `GITHUB_TOKEN` (comments appear as
@@ -55,7 +55,7 @@ export async function resolveToken(
   const requestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL ?? "";
   const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? "";
   if (requestUrl === "" || requestToken === "") {
-    return fallback("add `id-token: write` to the workflow permissions to post as openbot[bot]");
+    return fallback("add `id-token: write` to the workflow permissions to post as openbot-review[bot]");
   }
 
   try {

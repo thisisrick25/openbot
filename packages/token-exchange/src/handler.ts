@@ -4,7 +4,7 @@
  *
  * Why: comments posted with the workflow's `GITHUB_TOKEN` appear as
  * `github-actions[bot]`. Comments posted with an App installation token
- * appear as `openbot[bot]`. Only this service holds the App private key; the
+ * appear as `openbot-review[bot]`. Only this service holds the App private key; the
  * workflow proves which repository it runs in with an OIDC token GitHub signs.
  *
  * Routes:
