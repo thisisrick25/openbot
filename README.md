@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="assets/openbot-logo.svg" alt="openbot" width="320">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/openbot-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/openbot-logo-light.svg">
+    <img src="assets/openbot-logo-light.svg" alt="openbot" width="320">
+  </picture>
 </p>
 
 <p align="center">
