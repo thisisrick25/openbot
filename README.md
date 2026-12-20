@@ -1,3 +1,17 @@
+<p align="center">
+  <img src="assets/openbot-logo.svg" alt="openbot" width="320">
+</p>
+
+<p align="center">
+  Read-only AI code review and Q&amp;A for GitHub, powered by <a href="https://opencode.ai">OpenCode</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/apps/openbot-review">Install the GitHub App</a> ·
+  <a href="#quick-start-github-action">Quick start</a> ·
+  <a href="#commands">Commands</a>
+</p>
+
 # openbot
 
 openbot runs [OpenCode](https://opencode.ai) against your pull requests and issues and posts the result back to GitHub. You type a slash command in a comment and openbot replies.
@@ -16,7 +30,7 @@ You can run it two ways:
 | **GitHub Action** (`packages/action`) | A composite action that runs inside your own workflow | One repo or a few repos, no server to host |
 | **GitHub App** (`packages/app`) | A webhook server with a job queue, budgets and encrypted key storage | Many repos or orgs, one shared deployment |
 
-With the Action, replies come from `github-actions[bot]` by default. If the openbot GitHub App is also installed, they come from `openbot[bot]` (see [Posting as openbot[bot]](#posting-as-openbotbot)).
+With the Action, replies come from `github-actions[bot]` by default. If the openbot GitHub App is also installed, they come from `openbot-review[bot]` (see [Posting as openbot-review[bot]](#posting-as-openbot-reviewbot)).
 
 ---
 
@@ -71,7 +85,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
-      id-token: write   # lets openbot post as openbot[bot] (step 4)
+      id-token: write   # lets openbot post as openbot-review[bot] (step 4)
     steps:
       - uses: actions/checkout@v4
       - uses: thisisrick25/openbot/packages/action@main
@@ -79,7 +93,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-**4. (Optional) Install the openbot GitHub App** on the repository. Without it, replies come from `github-actions[bot]`. With it, they come from `openbot[bot]`. See [Posting as openbot[bot]](#posting-as-openbotbot).
+**4. (Optional) [Install the openbot GitHub App](https://github.com/apps/openbot-review)** on the repository. Without it, replies come from `github-actions[bot]`. With it, they come from `openbot-review[bot]`. See [Posting as openbot-review[bot]](#posting-as-openbot-reviewbot).
 
 **5. Try it.** Open a pull request and comment `/review`. You can also comment `/oc what does this change break?`.
 
@@ -294,7 +308,7 @@ The Action is a composite action. It:
 | Input | Default | Description |
 | --- | --- | --- |
 | `env-vars` | `""` | Extra environment variable **names** (comma or whitespace separated) to forward to the agent, on top of every `*_API_KEY`. Pass the values through `env:`. Never put secret values in inputs. |
-| `app-url` | `https://openbot-token.swapnaneel06.workers.dev` | Base URL of the token-exchange service used to post as the openbot GitHub App. Set it to `""` to always post as `github-actions[bot]`, or to your own deployment's URL (see [Posting as openbot[bot]](#posting-as-openbotbot)). |
+| `app-url` | `https://openbot-token.swapnaneel06.workers.dev` | Base URL of the token-exchange service used to post as the openbot GitHub App. Set it to `""` to always post as `github-actions[bot]`, or to your own deployment's URL (see [Posting as openbot-review[bot]](#posting-as-openbot-reviewbot)). |
 
 ### Environment
 
@@ -311,12 +325,16 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
-  id-token: write   # optional, only needed to post as openbot[bot]
+  id-token: write   # optional, only needed to post as openbot-review[bot]
 ```
 
-### Posting as openbot[bot]
+### Posting as openbot-review[bot]
 
-GitHub sets a comment's author from the token that posted it. The workflow's `GITHUB_TOKEN` belongs to `github-actions[bot]`. If you want replies from `openbot[bot]`, the Action has to post with a token for the openbot GitHub App.
+<img src="assets/bot-profile.png" alt="openbot-review[bot] avatar" width="64" align="right">
+
+Install the App from [github.com/apps/openbot-review](https://github.com/apps/openbot-review).
+
+GitHub sets a comment's author from the token that posted it. The workflow's `GITHUB_TOKEN` belongs to `github-actions[bot]`. If you want replies from `openbot-review[bot]`, the Action has to post with a token for the openbot GitHub App.
 
 The Action gets that token without holding the App's private key:
 

@@ -25152,7 +25152,7 @@ async function resolveToken(env, deps = {}) {
   const requestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL ?? "";
   const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? "";
   if (requestUrl === "" || requestToken === "") {
-    return fallback("add `id-token: write` to the workflow permissions to post as openbot[bot]");
+    return fallback("add `id-token: write` to the workflow permissions to post as openbot-review[bot]");
   }
   try {
     const oidcUrl = new URL(requestUrl);

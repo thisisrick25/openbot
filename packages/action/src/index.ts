@@ -7,7 +7,7 @@
  * write`) and provider keys as workflow-secret env vars. With
  * `id-token: write` and the openbot App installed, the Action swaps the
  * workflow's OIDC token for an App installation token (see app-token.ts) so
- * replies are posted as openbot[bot]; otherwise it posts with GITHUB_TOKEN.
+ * replies are posted as openbot-review[bot]; otherwise it posts with GITHUB_TOKEN.
  *
  * Flow: parse event → parseCommand → (unsupported: guidance reply) →
  * write gate (unconditional, fail closed) → load repo config from the
@@ -80,7 +80,7 @@ async function main(): Promise<void> {
   // Not addressed to us: return before touching the token service.
   if (parseCommand(event.commentBody, event.isPr) === null) return;
 
-  // Post as openbot[bot] when the App token exchange works; otherwise
+  // Post as openbot-review[bot] when the App token exchange works; otherwise
   // fall back to the workflow token (github-actions[bot]).
   const { token: authToken } = await resolveToken(process.env);
 

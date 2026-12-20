@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 84 42" fill="none">
+  <title>Bot</title>
+  <g>
+    <path d="M18 30H6V18H18V30Z" fill="var(--icon-weak-base, #9ca3af)" />
+    <path d="M18 12H6V30H18V12ZM24 36H0V0H6V6H24V36Z" fill="var(--icon-strong-base, #111827)" />
+    <path d="M48 30H36V18H48V30Z" fill="var(--icon-weak-base, #9ca3af)" />
+    <path d="M48 12H36V30H48V12ZM54 36H30V6H54V36Z" fill="var(--icon-strong-base, #111827)" />
+    <path d="M78 30H66V18H78V30Z" fill="var(--icon-weak-base, #9ca3af)" />
+    <path d="M60 0H66V6H78V12H66V30H78V36H60V0Z" fill="var(--icon-strong-base, #111827)" />
+  </g>
+</svg>
