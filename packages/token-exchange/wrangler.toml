@@ -1,0 +1,10 @@
+name = "openbot-token"
+main = "src/index.ts"
+compatibility_date = "2026-12-16"
+
+[vars]
+OIDC_AUDIENCE = "openbot"
+
+# Secrets (never commit them):
+#   npx wrangler@4 secret put APP_ID
+#   npx wrangler@4 secret put APP_PRIVATE_KEY < openbot.private-key.pem
