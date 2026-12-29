@@ -24239,7 +24239,7 @@ var REVIEW_INSTRUCTIONS = [
   '      "title": "Short statement of the problem",',
   '      "body": "Why it is wrong and how to fix it. Markdown allowed.",',
   '      "evidence": "Optional; required for blocking.",',
-  '      "suggestion": "Optional exact replacement text for line 42 only."',
+  '      "suggestion": "  return items.length - 1;"',
   "    }",
   "  ]",
   "}",
@@ -24251,8 +24251,11 @@ var REVIEW_INSTRUCTIONS = [
   "  that this PR adds or changes.",
   "- `summary` must not repeat the findings or describe the diff. If there",
   "  are no findings, say briefly why the change looks safe.",
-  "- `suggestion` replaces that single line verbatim; omit it if the fix",
-  "  spans several lines or you are not certain it is correct.",
+  "- `suggestion` is optional. It is the new text of that single line,",
+  "  exactly as it should appear in the file, including its indentation:",
+  "  code, never a description of the change. Explain the fix in `body`.",
+  "  Omit `suggestion` if the fix spans several lines or you are not certain",
+  "  it is correct.",
   '- Use `"findings": []` when there is nothing to report.'
 ].join("\n");
 function buildReviewPrompt(ctx, config2) {
@@ -24788,7 +24791,7 @@ function collectPatch(lines, start, into) {
     if (!inHunk)
       continue;
     if (line.startsWith("+") || line.startsWith(" ")) {
-      into.add(newLine);
+      into.set(newLine, line.slice(1));
       newLine++;
     }
   }
@@ -24815,28 +24818,28 @@ function parseDiffLines(diff) {
         path = target === "/dev/null" ? void 0 : target.replace(/^b\//, "");
       }
     }
-    const set2 = /* @__PURE__ */ new Set();
-    i = collectPatch(lines, j, set2);
-    if (path !== void 0 && set2.size > 0) {
+    const found = /* @__PURE__ */ new Map();
+    i = collectPatch(lines, j, found);
+    if (path !== void 0 && found.size > 0) {
       const existing = result.get(path);
-      result.set(path, existing ? /* @__PURE__ */ new Set([...existing, ...set2]) : set2);
+      result.set(path, existing ? new Map([...existing, ...found]) : found);
     }
   }
   return result;
 }
 function parsePatchLines(patch) {
-  const set2 = /* @__PURE__ */ new Set();
-  collectPatch(patch.split(/\r?\n/), 0, set2);
-  return set2;
+  const found = /* @__PURE__ */ new Map();
+  collectPatch(patch.split(/\r?\n/), 0, found);
+  return found;
 }
 function commentableLines(ctx) {
   if (!ctx.truncated)
     return parseDiffLines(ctx.diff);
   const result = /* @__PURE__ */ new Map();
   for (const file2 of ctx.files) {
-    const set2 = parsePatchLines(file2.patch);
-    if (set2.size > 0)
-      result.set(file2.filename, set2);
+    const found = parsePatchLines(file2.patch);
+    if (found.size > 0)
+      result.set(file2.filename, found);
   }
   return result;
 }
@@ -24951,6 +24954,30 @@ function detail(f) {
     out.push(`**Evidence:** ${f.evidence.trim()}`);
   return out;
 }
+var PROSE_FILE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
+var PLAIN_WORD = /^[("'`]*[A-Za-z][A-Za-z'-]*[)"'`,.;!?]*$/;
+function looksLikeProse(text) {
+  const tokens = text.trim().split(/\s+/);
+  const first = tokens[0] ?? "";
+  if (tokens.length < 6 || !/^[A-Za-z]+$/.test(first))
+    return false;
+  const plain = tokens.filter((t) => PLAIN_WORD.test(t)).length;
+  if (plain / tokens.length < 0.7)
+    return false;
+  return /^[A-Z][a-z]+$/.test(first) || /[.!?]$/.test(text.trim());
+}
+var indentOf = (s) => /^[ \t]*/.exec(s)?.[0] ?? "";
+function suggestionParts(suggestion, current, path) {
+  const text = suggestion.replace(/\r?\n$/, "");
+  if (text.trimEnd() === current.trimEnd())
+    return [];
+  if (!PROSE_FILE.test(path) && looksLikeProse(text))
+    return [`**Suggested fix:** ${text.trim()}`];
+  if (text.includes("\n") || indentOf(text) !== indentOf(current)) {
+    return ["**Suggested fix:**", fenceCode(text)];
+  }
+  return [fenceCode(text, "suggestion")];
+}
 function listItem(f) {
   const head = `- ${tag(f.severity)} \`${f.path}:${f.line}\` ${f.title}`;
   const rest = detail(f).map((p) => p.replace(/\n/g, "\n  "));
@@ -24966,7 +24993,8 @@ function renderReview(output2, commentable) {
       other.push(f);
       continue;
     }
-    const line = placeLine(f.line, commentable.get(f.path));
+    const fileLines = commentable.get(f.path);
+    const line = placeLine(f.line, fileLines);
     if (line === void 0) {
       outside.push(f);
       continue;
@@ -24975,7 +25003,7 @@ function renderReview(output2, commentable) {
     if (line !== f.line) {
       parts.push(`_(Refers to line ${f.line}.)_`);
     } else if (f.suggestion !== void 0) {
-      parts.push(fenceCode(f.suggestion.replace(/\n$/, ""), "suggestion"));
+      parts.push(...suggestionParts(f.suggestion, fileLines?.get(line) ?? "", f.path));
     }
     comments.push({ path: f.path, line, side: "RIGHT", body: parts.join("\n\n") });
   }

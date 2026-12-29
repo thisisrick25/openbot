@@ -163,7 +163,7 @@ const REVIEW_INSTRUCTIONS = [
   '      "title": "Short statement of the problem",',
   '      "body": "Why it is wrong and how to fix it. Markdown allowed.",',
   '      "evidence": "Optional; required for blocking.",',
-  '      "suggestion": "Optional exact replacement text for line 42 only."',
+  '      "suggestion": "  return items.length - 1;"',
   "    }",
   "  ]",
   "}",
@@ -175,8 +175,11 @@ const REVIEW_INSTRUCTIONS = [
   "  that this PR adds or changes.",
   "- `summary` must not repeat the findings or describe the diff. If there",
   "  are no findings, say briefly why the change looks safe.",
-  "- `suggestion` replaces that single line verbatim; omit it if the fix",
-  "  spans several lines or you are not certain it is correct.",
+  "- `suggestion` is optional. It is the new text of that single line,",
+  "  exactly as it should appear in the file, including its indentation:",
+  "  code, never a description of the change. Explain the fix in `body`.",
+  "  Omit `suggestion` if the fix spans several lines or you are not certain",
+  "  it is correct.",
   "- Use `\"findings\": []` when there is nothing to report.",
 ].join("\n");
 

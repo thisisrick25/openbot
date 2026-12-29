@@ -260,7 +260,7 @@ triage_label_allowlist: []    # reserved for triage
       "title": "Request body is parsed before signature verification",
       "body": "Why this is a problem and what to do.",
       "evidence": "Concrete trace: input X reaches Y at line 42 without Z.",
-      "suggestion": "optional replacement code for the line"
+      "suggestion": "  const payload = verify(req.rawBody);"
     }
   ]
 }
@@ -284,6 +284,7 @@ Common aliases are mapped automatically: `critical`/`high` become `blocking`, `m
 - `blocking` and `warning` findings become **inline review comments** pinned to the reviewed head commit. Each one starts with a tag such as `**[BLOCKING]**`.
 - If a finding's line isn't part of the diff, openbot moves the comment to the nearest commentable line within 5 lines and notes the original line. If nothing is that close, the finding is listed under "Findings outside the diff".
 - A `suggestion` code block is attached only when the comment lands on the exact line, so GitHub's "apply suggestion" never patches the wrong line.
+- The `suggestion` text must also be able to replace that line: a single line of code with the line's indentation. A suggestion written as a sentence is shown as plain text under "Suggested fix", and multi-line or differently indented code as a plain code block, so neither gets an "apply" button.
 - Minor findings in test files are dropped. Blocking issues and warnings in tests are kept.
 - If GitHub rejects the inline comments (HTTP 422, for example because the PR moved on), openbot reposts the review with every finding in the body.
 - If the model doesn't return valid JSON, openbot posts its text reply as a plain review, so you still get output.

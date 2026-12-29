@@ -81,6 +81,11 @@ describe("buildReviewPrompt", () => {
     }
     expect(prompt).toContain("evidence");
     expect(prompt).toContain("Verify every finding");
+    // The `suggestion` example is a line of code, not a sentence the model
+    // could imitate, and the rules say so explicitly.
+    expect(prompt).toContain('"suggestion": "  return items.length - 1;"');
+    expect(prompt).not.toContain("Optional exact replacement text");
+    expect(prompt).toContain("never a description");
     // Noise rules: no praise / restating, skip what CI catches.
     expect(prompt).toContain("Do not praise");
     expect(prompt).toContain("CI");
