@@ -1,6 +1,6 @@
 {
   "name": "@openbot/token-exchange",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Cloudflare Worker that exchanges a GitHub Actions OIDC token for an openbot App installation token.",
