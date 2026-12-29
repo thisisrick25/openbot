@@ -92,7 +92,7 @@ jobs:
       id-token: write   # lets openbot post as openbot-review[bot] (step 4)
     steps:
       - uses: actions/checkout@v4
-      - uses: thisisrick25/openbot/packages/action@main
+      - uses: thisisrick25/openbot/packages/action@v0
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
@@ -101,7 +101,7 @@ jobs:
 
 **5. Try it.** Open a pull request and comment `/review`. You can also comment `/oc what does this change break?`.
 
-> Pin the action to a commit SHA instead of `@main` if you want reproducible behaviour.
+> `@v0` follows the latest 0.x [release](https://github.com/thisisrick25/openbot/releases). Pin an exact release such as `@v0.2.0`, or a commit SHA, if you want reproducible behaviour.
 
 ---
 
@@ -181,7 +181,7 @@ To derive the native variable name, openbot upper-cases the provider id, replace
 Some providers also need non-secret settings such as a region or an account id (Amazon Bedrock, Azure, Cloudflare Workers AI, Vertex). List the extra variable names in the `env-vars` input and set them in `env`:
 
 ```yaml
-- uses: thisisrick25/openbot/packages/action@main
+- uses: thisisrick25/openbot/packages/action@v0
   with:
     env-vars: AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
   env:
@@ -301,6 +301,8 @@ openbot · review · anthropic/claude-sonnet-4-5 · 41s · triggered by @alice �
 ## GitHub Action reference
 
 `uses: thisisrick25/openbot/packages/action@<ref>`
+
+`<ref>` can be `v0` (the latest 0.x release), an exact release tag such as `v0.2.0`, a commit SHA, or `main` (unreleased changes).
 
 The Action is a composite action. It:
 
@@ -519,6 +521,8 @@ pnpm build                         # build everything
 pnpm --filter @openbot/core build
 pnpm --filter ./packages/action build
 ```
+
+**Releasing.** Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org). [Release Please](https://github.com/googleapis/release-please) keeps a release PR open that collects them. Merging it sets the new version in every `package.json`, updates `CHANGELOG.md`, tags `vX.Y.Z`, publishes a GitHub Release and moves the `v0` tag. Rebuild the Action bundle before you merge it, because the tag ships whatever `dist/index.js` is committed.
 
 **Running the App locally:**
 
