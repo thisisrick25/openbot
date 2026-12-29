@@ -158,7 +158,7 @@ export function verdictLine(findings: ReadonlyArray<Finding>): string {
   return `**Review:** ${plural(findings.length, "finding")} (${parts.join(", ")}).`;
 }
 
-function placeLine(line: number, lines: Set<number> | undefined): number | undefined {
+function placeLine(line: number, lines: Map<number, string> | undefined): number | undefined {
   if (lines === undefined) return undefined;
   if (lines.has(line)) return line;
   for (let d = 1; d <= MAX_LINE_SHIFT; d++) {
@@ -175,6 +175,46 @@ function detail(f: Finding): string[] {
   return out;
 }
 
+/** Files whose content is prose, where a sentence is a valid replacement line. */
+const PROSE_FILE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
+
+const PLAIN_WORD = /^[("'`]*[A-Za-z][A-Za-z'-]*[)"'`,.;!?]*$/;
+
+/**
+ * Heuristic: does `text` read as a sentence rather than as code? Weak models
+ * sometimes describe the fix in the `suggestion` field instead of writing the
+ * replacement line. A sentence starts with a plain word, is mostly plain
+ * words, and either starts capitalised or ends with sentence punctuation.
+ */
+function looksLikeProse(text: string): boolean {
+  const tokens = text.trim().split(/\s+/);
+  const first = tokens[0] ?? "";
+  if (tokens.length < 6 || !/^[A-Za-z]+$/.test(first)) return false;
+  const plain = tokens.filter((t) => PLAIN_WORD.test(t)).length;
+  if (plain / tokens.length < 0.7) return false;
+  return /^[A-Z][a-z]+$/.test(first) || /[.!?]$/.test(text.trim());
+}
+
+const indentOf = (s: string): string => /^[ \t]*/.exec(s)?.[0] ?? "";
+
+/**
+ * Render a finding's `suggestion` for an inline comment on the line whose
+ * current text is `current`. A GitHub suggestion block replaces that line
+ * verbatim when applied, so one is only emitted for a one-line replacement
+ * that keeps the line's indentation. Anything else is shown without the
+ * "apply" button: a sentence as plain text, other code as a plain code block.
+ * A suggestion identical to the current line is dropped.
+ */
+function suggestionParts(suggestion: string, current: string, path: string): string[] {
+  const text = suggestion.replace(/\r?\n$/, "");
+  if (text.trimEnd() === current.trimEnd()) return [];
+  if (!PROSE_FILE.test(path) && looksLikeProse(text)) return [`**Suggested fix:** ${text.trim()}`];
+  if (text.includes("\n") || indentOf(text) !== indentOf(current)) {
+    return ["**Suggested fix:**", fenceCode(text)];
+  }
+  return [fenceCode(text, "suggestion")];
+}
+
 function listItem(f: Finding): string {
   const head = `- ${tag(f.severity)} \`${f.path}:${f.line}\` ${f.title}`;
   const rest = detail(f).map((p) => p.replace(/\n/g, "\n  "));
@@ -187,7 +227,9 @@ function listItem(f: Finding): string {
  * `blocking`/`warning` findings become inline comments on the reviewed
  * commit when their line (or one within 5 lines) is commentable; a moved
  * finding notes its original line and drops its `suggestion` block (a
- * suggestion only applies to the exact line it was written for). Inline
+ * suggestion only applies to the exact line it was written for). On the
+ * exact line, a suggestion block is emitted only when the text can replace
+ * that line (see {@link suggestionParts}). Inline
  * findings that cannot be placed are listed under "Findings outside the
  * diff"; `suggestion`/`question` findings under "Other findings".
  */
@@ -205,7 +247,8 @@ export function renderReview(
       other.push(f);
       continue;
     }
-    const line = placeLine(f.line, commentable.get(f.path));
+    const fileLines = commentable.get(f.path);
+    const line = placeLine(f.line, fileLines);
     if (line === undefined) {
       outside.push(f);
       continue;
@@ -214,7 +257,7 @@ export function renderReview(
     if (line !== f.line) {
       parts.push(`_(Refers to line ${f.line}.)_`);
     } else if (f.suggestion !== undefined) {
-      parts.push(fenceCode(f.suggestion.replace(/\n$/, ""), "suggestion"));
+      parts.push(...suggestionParts(f.suggestion, fileLines?.get(line) ?? "", f.path));
     }
     comments.push({ path: f.path, line, side: "RIGHT", body: parts.join("\n\n") });
   }
