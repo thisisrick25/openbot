@@ -4,6 +4,7 @@ import {
   addReaction,
   deleteReply,
   editReply,
+  PLACEHOLDER_PHRASES,
   placeholderText,
   postReply,
   quoteOf,
@@ -85,18 +86,54 @@ describe("quoteOf", () => {
 });
 
 describe("placeholderText", () => {
-  it("names what the bot is doing and links the run", () => {
-    expect(placeholderText("oc", "https://gh/run/1")).toBe(
-      "⏳ Reading the codebase… ([view run](https://gh/run/1))",
-    );
-    expect(placeholderText("review", "https://gh/run/1")).toBe(
-      "⏳ Reviewing the changes… ([view run](https://gh/run/1))",
+  /** Run ids shaped like the real ones: distinct, with no pattern to lean on. */
+  const runIds = Array.from({ length: 200 }, (_, i) => `run-${i}-${(i * 2654435761) % 9973}`);
+
+  /** The phrase inside "⏳ <phrase>…", or undefined if the line has another shape. */
+  function phraseIn(line: string): string | undefined {
+    return /^⏳ (.+)…$/.exec(line)?.[1];
+  }
+
+  it("has 10 to 20 distinct phrases per command, with none shared between commands", () => {
+    for (const phrases of [PLACEHOLDER_PHRASES.oc, PLACEHOLDER_PHRASES.review]) {
+      expect(phrases.length).toBeGreaterThanOrEqual(10);
+      expect(phrases.length).toBeLessThanOrEqual(20);
+      expect(new Set(phrases).size).toBe(phrases.length);
+    }
+    for (const phrase of PLACEHOLDER_PHRASES.oc) {
+      expect(PLACEHOLDER_PHRASES.review).not.toContain(phrase);
+    }
+  });
+
+  it("always shows a phrase from the command's own list", () => {
+    for (const runId of runIds) {
+      expect(PLACEHOLDER_PHRASES.oc).toContain(phraseIn(placeholderText("oc", runId)));
+      expect(PLACEHOLDER_PHRASES.review).toContain(phraseIn(placeholderText("review", runId)));
+    }
+  });
+
+  it("shows the same phrase every time for the same run", () => {
+    expect(placeholderText("oc", "run-a")).toBe(placeholderText("oc", "run-a"));
+    expect(placeholderText("review", "run-a")).toBe(placeholderText("review", "run-a"));
+  });
+
+  it("varies the phrase between runs, reaching every phrase in the list", () => {
+    const seenOc = new Set(runIds.map((id) => phraseIn(placeholderText("oc", id))));
+    const seenReview = new Set(runIds.map((id) => phraseIn(placeholderText("review", id))));
+    expect([...seenOc].sort()).toEqual([...PLACEHOLDER_PHRASES.oc].sort());
+    expect([...seenReview].sort()).toEqual([...PLACEHOLDER_PHRASES.review].sort());
+  });
+
+  it("links the run after the phrase", () => {
+    const bare = placeholderText("oc", "run-a");
+    expect(placeholderText("oc", "run-a", "https://gh/run/1")).toBe(
+      `${bare} ([view run](https://gh/run/1))`,
     );
   });
 
   it("has no link when there is no run URL", () => {
-    expect(placeholderText("oc")).toBe("⏳ Reading the codebase…");
-    expect(placeholderText("review", "")).toBe("⏳ Reviewing the changes…");
+    expect(placeholderText("review", "run-a", "")).toBe(placeholderText("review", "run-a"));
+    expect(placeholderText("review", "run-a")).not.toContain("view run");
   });
 });
 

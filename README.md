@@ -130,10 +130,11 @@ Once a run is accepted (you have write access and the command is enabled), openb
 
 | You comment | While the run is in progress | When it finishes |
 | --- | --- | --- |
-| `/oc` on an inline diff comment (Files changed) | A reply in that thread: "⏳ Reading the codebase…" | The same reply, edited into the answer |
-| `/oc` on a PR conversation or an issue | A new comment that quotes your command, then "⏳ Reading the codebase…" | The same comment, edited into the answer |
-| `/review` | A new comment that quotes your command, then "⏳ Reviewing the changes…" | The placeholder is deleted and the review is posted, with the quote above the verdict line |
+| `/oc` on an inline diff comment (Files changed) | A reply in that thread with a line such as "⏳ Reading the codebase…" | The same reply, edited into the answer |
+| `/oc` on a PR conversation or an issue | A new comment that quotes your command, then a line such as "⏳ Reading the codebase…" | The same comment, edited into the answer |
+| `/review` | A new comment that quotes your command, then a line such as "⏳ Reviewing the changes…" | The placeholder is deleted and the review is posted, with the quote above the verdict line |
 
+- The placeholder line is picked from a list of phrases for each command, so it varies from run to run. It says what kind of work is under way and does not track the run's progress.
 - GitHub only has reply threads on inline diff comments. On the conversation tab and on issues, a reply is a new comment, so openbot opens it with a quote of your command and a link back to it. A quoted command can't trigger a new run, because a command has to be the first thing in a comment.
 - With the Action, the placeholder links to the workflow run. If a placeholder never changes, the job was killed before it could report; the link shows what happened.
 - The usage, pointer and "set `model:`" replies are posted the same way.

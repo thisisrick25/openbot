@@ -86,7 +86,7 @@ async function postPlaceholder(input: ReadJobInput): Promise<PostedReply | undef
     const reply = await postReply(
       octokit,
       meta,
-      placeholderText(meta.command, input.runUrl),
+      placeholderText(meta.command, meta.runId, input.runUrl),
       replyOptions(meta),
     );
     // Without an id the placeholder can be neither edited nor deleted.

@@ -24790,8 +24790,53 @@ function quoteOf(ctx) {
 
 `;
 }
-function placeholderText(command, runUrl) {
-  const doing = command === "review" ? "Reviewing the changes" : "Reading the codebase";
+var PLACEHOLDER_PHRASES = {
+  oc: [
+    "Reading the codebase",
+    "Digging through the files",
+    "Tracing the code paths",
+    "Following the imports",
+    "Thinking it over",
+    "Looking through the repository",
+    "Searching the code",
+    "Connecting the dots",
+    "Reading between the lines",
+    "Checking how the pieces fit together",
+    "Working through your question",
+    "Gathering context",
+    "Opening a few files",
+    "Looking for the relevant code",
+    "Working on an answer"
+  ],
+  review: [
+    "Reviewing the changes",
+    "Reading the diff",
+    "Going through the changes line by line",
+    "Checking the edge cases",
+    "Looking for bugs",
+    "Comparing before and after",
+    "Reading the changed files",
+    "Checking the logic",
+    "Looking at what this pull request touches",
+    "Hunting for regressions",
+    "Checking the error handling",
+    "Weighing the changes",
+    "Taking a close look at the diff",
+    "Checking how the changes fit the codebase",
+    "Working on the review"
+  ]
+};
+function hash2(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function placeholderText(command, runId, runUrl) {
+  const phrases = PLACEHOLDER_PHRASES[command];
+  const doing = phrases[hash2(runId) % phrases.length];
   return `\u23F3 ${doing}\u2026${runUrl ? ` ([view run](${runUrl}))` : ""}`;
 }
 async function addReaction(octokit, ctx, content) {
@@ -25154,7 +25199,7 @@ function replyOptions(meta3) {
 async function postPlaceholder(input2) {
   const { octokit, meta: meta3 } = input2;
   try {
-    const reply = await postReply(octokit, meta3, placeholderText(meta3.command, input2.runUrl), replyOptions(meta3));
+    const reply = await postReply(octokit, meta3, placeholderText(meta3.command, meta3.runId, input2.runUrl), replyOptions(meta3));
     return reply.id === 0 ? void 0 : reply;
   } catch (err) {
     log9.warn({ runId: meta3.runId, error: errorMessage2(err) }, "engine: placeholder could not be posted");

@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { DEFAULT_REPO_CONFIG } from "../src/config/schema.js";
 import { classifyAgentFailure, DEFAULT_JOB_TIMEOUT_MS, runReadJob } from "../src/engine.js";
+import { placeholderText } from "../src/poster/reply.js";
 import type { OctokitLike, RepoConfig, RunMeta, TriggerComment } from "../src/types.js";
 
 /**
@@ -864,16 +865,15 @@ describe("runReadJob", () => {
         { owner: "acme", repo: "widget", comment_id: 501, content: "+1" },
       ]);
       expect(calls.createComment).toHaveLength(1);
-      expect(calls.createComment[0]?.body).toBe(
-        `${QUOTE}⏳ Reading the codebase… ([view run](${RUN_URL}))`,
-      );
+      const placeholder = placeholderText("oc", "run-trigger-issue", RUN_URL);
+      expect(calls.createComment[0]?.body).toBe(`${QUOTE}${placeholder}`);
       const edits = requestsTo(calls, EDIT_ISSUE);
       expect(edits).toHaveLength(1);
       expect(edits[0]?.comment_id).toBe(77);
       const body = edits[0]?.body as string;
       expect(body.startsWith(`${QUOTE}${FINAL_TEXT}`)).toBe(true);
       expect(body).toMatch(footerRegex("oc", "run-trigger-issue"));
-      expect(body).not.toContain("Reading the codebase");
+      expect(body).not.toContain("⏳");
     });
 
     it("/oc on a PR conversation is answered with a comment, not a review", async () => {
@@ -909,7 +909,7 @@ describe("runReadJob", () => {
           repo: "widget",
           pull_number: 11,
           comment_id: 600,
-          body: `⏳ Reading the codebase… ([view run](${RUN_URL}))`,
+          body: placeholderText("oc", "run-trigger-thread", RUN_URL),
         },
       ]);
       const edits = requestsTo(calls, EDIT_REVIEW);
@@ -940,7 +940,7 @@ describe("runReadJob", () => {
       expect(requestsTo(calls, THREAD_REPLY)).toEqual([]);
       expect(calls.createComment).toHaveLength(1);
       expect(calls.createComment[0]?.body).toBe(
-        `${quote}⏳ Reviewing the changes… ([view run](${RUN_URL}))`,
+        `${quote}${placeholderText("review", "run-trigger-review", RUN_URL)}`,
       );
       expect(calls.createReview).toHaveLength(1);
       const body = calls.createReview[0]?.body as string;

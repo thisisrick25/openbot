@@ -66,12 +66,70 @@ export function quoteOf(ctx: ReplyContext): string {
 }
 
 /**
- * The line shown while the agent runs. `runUrl` (the workflow run, when the
- * shell has one) lets a reader see what happened if the placeholder is ever
- * left behind by a job that was killed outright.
+ * What the placeholder can say while the agent runs, per command. One phrase
+ * is shown per run. They are decoration, not progress reports: the phrase is
+ * chosen before the agent starts, so none of them may claim a result or a
+ * finished step.
  */
-export function placeholderText(command: Mode, runUrl?: string): string {
-  const doing = command === "review" ? "Reviewing the changes" : "Reading the codebase";
+export const PLACEHOLDER_PHRASES: Record<Mode, readonly string[]> = {
+  oc: [
+    "Reading the codebase",
+    "Digging through the files",
+    "Tracing the code paths",
+    "Following the imports",
+    "Thinking it over",
+    "Looking through the repository",
+    "Searching the code",
+    "Connecting the dots",
+    "Reading between the lines",
+    "Checking how the pieces fit together",
+    "Working through your question",
+    "Gathering context",
+    "Opening a few files",
+    "Looking for the relevant code",
+    "Working on an answer",
+  ],
+  review: [
+    "Reviewing the changes",
+    "Reading the diff",
+    "Going through the changes line by line",
+    "Checking the edge cases",
+    "Looking for bugs",
+    "Comparing before and after",
+    "Reading the changed files",
+    "Checking the logic",
+    "Looking at what this pull request touches",
+    "Hunting for regressions",
+    "Checking the error handling",
+    "Weighing the changes",
+    "Taking a close look at the diff",
+    "Checking how the changes fit the codebase",
+    "Working on the review",
+  ],
+};
+
+/** FNV-1a over the string's UTF-16 code units, as an unsigned 32-bit integer. */
+function hash(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/**
+ * The line shown while the agent runs. The phrase is picked from
+ * {@link PLACEHOLDER_PHRASES} by `runId`: run ids are random, so the phrase
+ * varies from run to run, while one run always gets the same phrase.
+ *
+ * `runUrl` (the workflow run, when the shell has one) lets a reader see what
+ * happened if the placeholder is ever left behind by a job that was killed
+ * outright.
+ */
+export function placeholderText(command: Mode, runId: string, runUrl?: string): string {
+  const phrases = PLACEHOLDER_PHRASES[command];
+  const doing = phrases[hash(runId) % phrases.length];
   return `⏳ ${doing}…${runUrl ? ` ([view run](${runUrl}))` : ""}`;
 }
 
