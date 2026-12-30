@@ -138,7 +138,7 @@ function makeOctokit(
     },
   }));
   const createComment = vi.fn(async () => ({
-    data: { html_url: "https://github.com/owner/repo/issues/7#issuecomment-1" },
+    data: { id: 1, html_url: "https://github.com/owner/repo/issues/7#issuecomment-1" },
   }));
   const createReview = vi.fn(async () => ({
     data: { html_url: "https://github.com/owner/repo/pull/7#pullrequestreview-1" },
@@ -176,6 +176,16 @@ interface ContextOverrides {
   owner?: string;
   repo?: string;
   number?: number;
+  /** `null` omits the comment id and link (malformed-payload case). */
+  commentId?: number | null;
+}
+
+const COMMENT_ID = 9001;
+const COMMENT_URL = `https://github.com/owner/repo/issues/7#issuecomment-${COMMENT_ID}`;
+
+/** The quote a reply opens with when alice's command comment is `body`. */
+function quoteFor(body: string): string {
+  return `> @alice asked ([link](${COMMENT_URL})):\n> ${body}\n\n`;
 }
 
 /** Minimal fixture in the shape probot hands the handler. */
@@ -192,6 +202,9 @@ function makeContext(octokit: unknown, overrides: ContextOverrides): IssueCommen
       action: "created",
       issue,
       comment: {
+        ...(overrides.commentId === null
+          ? {}
+          : { id: overrides.commentId ?? COMMENT_ID, html_url: COMMENT_URL }),
         body: overrides.body,
         user: { login: overrides.author ?? "alice", type: overrides.authorType ?? "User" },
       },
@@ -328,6 +341,59 @@ describe("onIssueCommentCreated", () => {
     expect(call.body).toContain(POINTER_REPLY_FRAGMENT);
     expect(spies.getCollaboratorPermissionLevel).not.toHaveBeenCalled(); // pointer is ungated
     expect(queue.pendingCount()).toBe(0);
+  });
+
+  it("opens the pointer reply with a quote of the command comment", async () => {
+    const { octokit, spies } = makeOctokit();
+    const { deps } = buildDeps({ octokit });
+    const { onIssueCommentCreated } = createHandlers(deps);
+
+    await onIssueCommentCreated(makeContext(octokit, { body: "/review", isPr: false }));
+    await settle();
+
+    const call = spies.createComment.mock.calls[0]?.[0] as { body: string };
+    expect(call.body.startsWith(quoteFor("/review"))).toBe(true);
+    expect(call.body.slice(quoteFor("/review").length)).toContain(POINTER_REPLY_FRAGMENT);
+  });
+
+  it("passes the command comment to the job as its trigger", async () => {
+    const { octokit } = makeOctokit();
+    const seen: ReadJobInput[] = [];
+    const runJob = vi.fn(async (input: ReadJobInput): Promise<Outcome> => {
+      seen.push(input);
+      return { posted: true, htmlUrl: "https://x" };
+    });
+    const { deps } = buildDeps({ octokit, runReadJob: runJob });
+    const { onIssueCommentCreated } = createHandlers(deps);
+
+    await onIssueCommentCreated(makeContext(octokit, { body: "/oc check the docs", isPr: true }));
+    await settle();
+
+    expect(seen[0]?.meta.trigger).toEqual({
+      id: COMMENT_ID,
+      kind: "issue",
+      htmlUrl: COMMENT_URL,
+      body: "/oc check the docs",
+    });
+  });
+
+  it("runs the job without a trigger when the payload has no comment id", async () => {
+    const { octokit } = makeOctokit();
+    const seen: ReadJobInput[] = [];
+    const runJob = vi.fn(async (input: ReadJobInput): Promise<Outcome> => {
+      seen.push(input);
+      return { posted: true, htmlUrl: "https://x" };
+    });
+    const { deps } = buildDeps({ octokit, runReadJob: runJob });
+    const { onIssueCommentCreated } = createHandlers(deps);
+
+    await onIssueCommentCreated(
+      makeContext(octokit, { body: "/oc check the docs", isPr: true, commentId: null }),
+    );
+    await settle();
+
+    expect(runJob).toHaveBeenCalledTimes(1);
+    expect(seen[0]?.meta.trigger).toBeUndefined();
   });
 
   it("loads repo config from the base ref", async () => {
@@ -509,6 +575,7 @@ describe("onIssueCommentCreated", () => {
     expect(spies.createComment).toHaveBeenCalledTimes(1); // reply once, not per comment
     const call = spies.createComment.mock.calls[0]?.[0] as { body: string };
     expect(call.body).toContain(BUDGET_REPLY_FRAGMENT);
+    expect(call.body.startsWith(quoteFor("/oc fix the bug"))).toBe(true);
   });
 });
 
@@ -584,7 +651,10 @@ describe("end-to-end: real engine through the queue", () => {
       expect(spies.createReview).toHaveBeenCalledTimes(1);
       const review = spies.createReview.mock.calls[0]?.[0] as { event: string; body: string };
       expect(review.event).toBe("COMMENT");
+      expect(review.body.startsWith(quoteFor("/review"))).toBe(true);
       expect(review.body).toContain("Small, focused diff with a pinned workspace.");
+      // The placeholder comment is posted while the job runs, then removed.
+      expect(spies.createComment).toHaveBeenCalledTimes(1);
 
       const rows = db.prepare<[], { status: string }>("SELECT status FROM jobs").all();
       expect(rows).toEqual([{ status: "done" }]);
