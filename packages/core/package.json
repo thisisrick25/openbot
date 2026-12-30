@@ -1,6 +1,6 @@
 {
   "name": "@openbot/core",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Pure review engine for openbot: config, gating, context, workspace, runner, parser, sanitizer, prompts, poster.",

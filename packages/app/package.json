@@ -1,6 +1,6 @@
 {
   "name": "@openbot/app",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Probot service for openbot: SQLite store, encrypted install keys, queue, budgets, webhook handlers.",
