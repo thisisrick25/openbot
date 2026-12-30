@@ -11,9 +11,15 @@
  *
  * Flow: parse event → parseCommand → (unsupported: guidance reply) →
  * write gate (unconditional, fail closed) → load repo config from the
- * default branch → mode gate → runReadJob (read-only engine: clone the PR
- * head at the pinned SHA, run the pinned OpenCode CLI with a hardened
- * allowlisted env, sanitize, post a COMMENT-only review).
+ * default branch → mode gate → runReadJob (read-only engine: react to the
+ * command comment and post a placeholder reply, clone the PR head at the
+ * pinned SHA, run the pinned OpenCode CLI with a hardened allowlisted env,
+ * sanitize, then turn the placeholder into the answer or post a
+ * COMMENT-only review). A failed run is reported by the engine in the same
+ * place; this entrypoint only fails the workflow run.
+ *
+ * Everything posted here is a reply to the command comment: inside the
+ * thread for an inline diff comment, otherwise a comment that quotes it.
  *
  * Security invariants (unchanged from P1):
  * - Provider keys come ONLY from workflow-secret env vars — never from
@@ -33,24 +39,35 @@ import {
   checkWriteAccess,
   loadRepoConfig,
   parseCommand,
+  postReply,
   runReadJob,
 } from "@openbot/core";
-import type { OctokitLike, RunMeta } from "@openbot/core";
+import type { OctokitLike, ReplyContext, RunMeta } from "@openbot/core";
 
 import { resolveToken } from "./app-token.js";
 import { parseEventFile } from "./event.js";
 import type { ActionEvent } from "./event.js";
-import { failureNotice, workflowRunUrl } from "./failure.js";
+import { workflowRunUrl } from "./failure.js";
 import { collectProviderEnv } from "./provider-env.js";
+
+/** Where a reply to the command comment goes. */
+function replyContext(event: ActionEvent): ReplyContext {
+  return {
+    owner: event.owner,
+    repo: event.repo,
+    number: event.number,
+    triggerUser: event.triggerUser,
+    trigger: event.trigger,
+  };
+}
 
 /** Post the "addressed to us but can't run" guidance reply. */
 async function postGuidance(octo: OctokitLike, event: ActionEvent, reason: string): Promise<void> {
-  await octo.issues.createComment({
-    owner: event.owner,
-    repo: event.repo,
-    issue_number: event.number,
-    body: `openbot: ${reason}\n\n_Inline config in effect: \`${buildInlineConfig()}\` (read-only)._`,
-  });
+  await postReply(
+    octo,
+    replyContext(event),
+    `openbot: ${reason}\n\n_Inline config in effect: \`${buildInlineConfig()}\` (read-only)._`,
+  );
 }
 
 const MISSING_MODEL_GUIDANCE = [
@@ -113,16 +130,12 @@ async function main(): Promise<void> {
   // 4b) A model is required: without one the CLI picks its own default,
   //     which rarely matches the key the workflow provides.
   if (config.model.trim() === "") {
-    await octo.issues.createComment({
-      owner: event.owner,
-      repo: event.repo,
-      issue_number: event.number,
-      body: `openbot: ${MISSING_MODEL_GUIDANCE}`,
-    });
+    await postReply(octo, replyContext(event), `openbot: ${MISSING_MODEL_GUIDANCE}`);
     return;
   }
 
-  // 5) Run the read-only engine; post is handled inside.
+  // 5) Run the read-only engine. It reacts to the command comment, replies
+  //    to it, and reports a failed run in the same place.
   const meta: RunMeta = {
     runId: randomUUID(), installId: 0,
     owner: event.owner,
@@ -133,40 +146,25 @@ async function main(): Promise<void> {
     model: config.model,
     triggerUser: event.triggerUser,
     prompt: parsed.kind === "oc" ? parsed.prompt : undefined,
+    trigger: event.trigger,
   };
 
   const jobTimeoutRaw = process.env.JOB_TIMEOUT_MS;
   const jobTimeoutMs =
     jobTimeoutRaw !== undefined && jobTimeoutRaw !== "" ? Number(jobTimeoutRaw) : undefined;
 
-  let outcome: Awaited<ReturnType<typeof runReadJob>>;
-  try {
-    outcome = await runReadJob({
-      octokit: octo,
-      meta,
-      config,
-      settings: { providerEnv: collectProviderEnv(process.env) },
-      installationToken: authToken,
-      repoCloneUrl: event.cloneUrl || undefined,
-      jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : undefined,
-    });
-  } catch (err) {
-    // The caller passed the write gate, so tell them the run failed instead
-    // of staying silent. Best-effort: the original error is what we rethrow.
-    await octo.issues
-      .createComment({
-        owner: event.owner,
-        repo: event.repo,
-        issue_number: event.number,
-        body: failureNotice(err, workflowRunUrl(process.env)),
-      })
-      .catch((postErr: unknown) => {
-        console.error(
-          `openbot: failed to post failure notice: ${postErr instanceof Error ? postErr.message : String(postErr)}`,
-        );
-      });
-    throw err;
-  }
+  // A failed run is reported on the PR or issue by the engine; the error
+  // still propagates so the workflow run goes red.
+  const outcome = await runReadJob({
+    octokit: octo,
+    meta,
+    config,
+    settings: { providerEnv: collectProviderEnv(process.env) },
+    installationToken: authToken,
+    repoCloneUrl: event.cloneUrl || undefined,
+    jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : undefined,
+    runUrl: workflowRunUrl(process.env),
+  });
 
   if (!outcome.posted) {
     console.log(`openbot: nothing posted (${outcome.reason ?? "no outcome"})`);
