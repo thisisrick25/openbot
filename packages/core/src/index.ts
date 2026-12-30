@@ -26,6 +26,8 @@ export * from "./parser/events.js";
 export * from "./sanitize/secrets.js";
 
 export * from "./poster/post.js";
+export * from "./poster/reply.js";
+export * from "./poster/failure.js";
 
 export * from "./review/diff-lines.js";
 export * from "./review/findings.js";
