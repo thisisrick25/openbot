@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/thisisrick25/openbot/compare/v0.2.0...v0.3.0) (2026-12-30)
+
+
+### Features
+
+* **action:** reply to the command comment and ignore bot comments ([6e43c33](https://github.com/thisisrick25/openbot/commit/6e43c33854d38b09a82864a79e92b77977ae5cad))
+* **app:** pass the command comment to the job and quote it in replies ([e132722](https://github.com/thisisrick25/openbot/commit/e132722d1d3dd1db979d5b2306ee87477b3af6c5))
+* **core:** react to the command comment and reply to it ([76985e3](https://github.com/thisisrick25/openbot/commit/76985e3341cc20d6dfe5850625894c943f4a712a))
+* **core:** vary the placeholder phrase between runs ([1902e98](https://github.com/thisisrick25/openbot/commit/1902e98198e6ba0e51330ca833f9404ca19c4a05))
+* react to the command comment and reply to it ([9a9bf42](https://github.com/thisisrick25/openbot/commit/9a9bf4222048d49a4b7bab9f33e53b6410b3ca54))
+
 ## 0.2.0 (2026-12-29)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "@openbot/action",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "openbot GitHub Action shell: /review and /oc triggers on issue_comment and pull_request_review_comment.",
