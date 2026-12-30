@@ -1047,7 +1047,7 @@ async function fetchWrapper(requestOptions) {
       "fetch is not set. Please pass a fetch implementation as new Octokit({ request: { fetch }}). Learn more at https://github.com/octokit/octokit.js/#fetch-missing"
     );
   }
-  const log9 = requestOptions.request?.log || console;
+  const log10 = requestOptions.request?.log || console;
   const parseSuccessResponseBody = requestOptions.request?.parseSuccessResponseBody !== false;
   const body = isPlainObject2(requestOptions.body) || Array.isArray(requestOptions.body) ? JSONStringify(requestOptions.body) : requestOptions.body;
   const requestHeaders = Object.fromEntries(
@@ -1102,7 +1102,7 @@ async function fetchWrapper(requestOptions) {
   if ("deprecation" in responseHeaders) {
     const matches = responseHeaders.link && responseHeaders.link.match(/<([^<>]+)>; rel="deprecation"/);
     const deprecationLink = matches && matches.pop();
-    log9.warn(
+    log10.warn(
       `[@octokit/request] "${requestOptions.method} ${requestOptions.url}" is deprecated. It is scheduled to be removed on ${responseHeaders.sunset}${deprecationLink ? `. See ${deprecationLink}` : ""}`
     );
   }
@@ -24772,6 +24772,111 @@ async function postIssueComment(octokit, target, body) {
   return htmlUrl;
 }
 
+// ../core/dist/poster/reply.js
+var log8 = makeLogger("reply");
+var MAX_QUOTED_CHARS = 280;
+function errorMessage(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+function quoteOf(ctx) {
+  const trigger = ctx.trigger;
+  if (trigger === void 0)
+    return "";
+  const chars = Array.from(trigger.body.replace(/\s+/g, " ").trim());
+  const text = chars.length > MAX_QUOTED_CHARS ? `${chars.slice(0, MAX_QUOTED_CHARS).join("")}\u2026` : chars.join("");
+  const link = trigger.htmlUrl ? ` ([link](${trigger.htmlUrl}))` : "";
+  return `> @${ctx.triggerUser} asked${link}:
+> ${text}
+
+`;
+}
+function placeholderText(command, runUrl) {
+  const doing = command === "review" ? "Reviewing the changes" : "Reading the codebase";
+  return `\u23F3 ${doing}\u2026${runUrl ? ` ([view run](${runUrl}))` : ""}`;
+}
+async function addReaction(octokit, ctx, content) {
+  const trigger = ctx.trigger;
+  if (trigger === void 0)
+    return;
+  const route = trigger.kind === "review" ? "POST /repos/{owner}/{repo}/pulls/comments/{comment_id}/reactions" : "POST /repos/{owner}/{repo}/issues/comments/{comment_id}/reactions";
+  try {
+    await octokit.request(route, {
+      owner: ctx.owner,
+      repo: ctx.repo,
+      comment_id: trigger.id,
+      content
+    });
+  } catch (err) {
+    log8.warn({ owner: ctx.owner, repo: ctx.repo, number: ctx.number, content, error: errorMessage(err) }, "reply: reaction failed");
+  }
+}
+async function postReply(octokit, ctx, text, opts = {}) {
+  const trigger = ctx.trigger;
+  if (trigger !== void 0 && (opts.inThread ?? trigger.kind === "review")) {
+    try {
+      const { data: data2 } = await octokit.request("POST /repos/{owner}/{repo}/pulls/{pull_number}/comments/{comment_id}/replies", {
+        owner: ctx.owner,
+        repo: ctx.repo,
+        pull_number: ctx.number,
+        comment_id: trigger.threadId ?? trigger.id,
+        body: text
+      });
+      return { id: data2?.id ?? 0, kind: "thread", htmlUrl: data2?.html_url ?? "" };
+    } catch (err) {
+      log8.warn({ owner: ctx.owner, repo: ctx.repo, number: ctx.number, error: errorMessage(err) }, "reply: thread reply rejected; posting a quoted comment instead");
+    }
+  }
+  const { data } = await octokit.issues.createComment({
+    owner: ctx.owner,
+    repo: ctx.repo,
+    issue_number: ctx.number,
+    body: quoteOf(ctx) + text
+  });
+  return { id: data?.id ?? 0, kind: "comment", htmlUrl: data?.html_url ?? "" };
+}
+async function editReply(octokit, ctx, reply, text) {
+  if (reply.kind === "thread") {
+    await octokit.request("PATCH /repos/{owner}/{repo}/pulls/comments/{comment_id}", {
+      owner: ctx.owner,
+      repo: ctx.repo,
+      comment_id: reply.id,
+      body: text
+    });
+    return;
+  }
+  await octokit.request("PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}", {
+    owner: ctx.owner,
+    repo: ctx.repo,
+    comment_id: reply.id,
+    body: quoteOf(ctx) + text
+  });
+}
+async function deleteReply(octokit, ctx, reply) {
+  const route = reply.kind === "thread" ? "DELETE /repos/{owner}/{repo}/pulls/comments/{comment_id}" : "DELETE /repos/{owner}/{repo}/issues/comments/{comment_id}";
+  await octokit.request(route, { owner: ctx.owner, repo: ctx.repo, comment_id: reply.id });
+}
+
+// ../core/dist/poster/failure.js
+var AGENT_FAILURE = /^agent exited with code -?\d+ \(([a-z_]+)\)$/;
+var HINTS = {
+  provider_auth_or_access: "the provider rejected the API key; check the key configured for openbot",
+  provider_rate_limit: "the provider rate-limited the request; try again later",
+  model_unavailable: "the configured model is unavailable at the provider; try a different `model` in `.github/openbot.yml`",
+  invalid_request: "the provider rejected the request; check `model` in `.github/openbot.yml`",
+  network: "the provider could not be reached; try again later"
+};
+function failureNotice(err, runUrl) {
+  const message = err instanceof Error ? err.message : "";
+  const category = AGENT_FAILURE.exec(message)?.[1] ?? "internal_error";
+  const hint = HINTS[category];
+  const lines = [
+    `openbot couldn't complete this request (\`${category}\`)${hint ? `: ${hint}` : "."}`
+  ];
+  if (runUrl)
+    lines.push("", `See the [workflow run](${runUrl}) for details.`);
+  return lines.join("\n");
+}
+
 // ../core/dist/review/diff-lines.js
 var HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 function collectPatch(lines, start, into) {
@@ -25023,11 +25128,11 @@ function renderReview(output2, commentable) {
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as join2 } from "node:path";
-var log8 = makeLogger("engine");
-async function postStructuredReview(octokit, ref, output2, prContext, meta3, durationMs) {
+var log9 = makeLogger("engine");
+async function postStructuredReview(octokit, ref, output2, prContext, meta3, durationMs, quote) {
   const rendered = renderReview(output2, commentableLines(prContext));
   try {
-    return await postPrReview(octokit, ref, withFooter(rendered.body, meta3, durationMs), {
+    return await postPrReview(octokit, ref, quote + withFooter(rendered.body, meta3, durationMs), {
       commitId: prContext.headSha,
       comments: rendered.comments
     });
@@ -25035,10 +25140,47 @@ async function postStructuredReview(octokit, ref, output2, prContext, meta3, dur
     const status = err?.status;
     if (status !== 422 || rendered.comments.length === 0)
       throw err;
-    log8.warn({ runId: meta3.runId, inlineComments: rendered.comments.length }, "engine: inline review comments rejected; retrying with findings in the body");
+    log9.warn({ runId: meta3.runId, inlineComments: rendered.comments.length }, "engine: inline review comments rejected; retrying with findings in the body");
     const flat = renderReview(output2, /* @__PURE__ */ new Map());
-    return postPrReview(octokit, ref, withFooter(flat.body, meta3, durationMs));
+    return postPrReview(octokit, ref, quote + withFooter(flat.body, meta3, durationMs));
   }
+}
+function errorMessage2(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+function replyOptions(meta3) {
+  return meta3.command === "review" ? { inThread: false } : {};
+}
+async function postPlaceholder(input2) {
+  const { octokit, meta: meta3 } = input2;
+  try {
+    const reply = await postReply(octokit, meta3, placeholderText(meta3.command, input2.runUrl), replyOptions(meta3));
+    return reply.id === 0 ? void 0 : reply;
+  } catch (err) {
+    log9.warn({ runId: meta3.runId, error: errorMessage2(err) }, "engine: placeholder could not be posted");
+    return void 0;
+  }
+}
+async function removePlaceholder(octokit, meta3, placeholder) {
+  try {
+    await deleteReply(octokit, meta3, placeholder);
+  } catch (err) {
+    log9.warn({ runId: meta3.runId, error: errorMessage2(err) }, "engine: placeholder could not be removed");
+  }
+}
+async function deliver(octokit, meta3, placeholder, text) {
+  if (placeholder !== void 0) {
+    try {
+      await editReply(octokit, meta3, placeholder, text);
+      return placeholder;
+    } catch (err) {
+      log9.warn({ runId: meta3.runId, error: errorMessage2(err) }, "engine: placeholder could not be edited; posting a new reply");
+    }
+  }
+  const fresh = await postReply(octokit, meta3, text, replyOptions(meta3));
+  if (placeholder !== void 0)
+    await removePlaceholder(octokit, meta3, placeholder);
+  return fresh;
 }
 function classifyAgentFailure(stdout, stderr) {
   const diagnostic = `${stdout}
@@ -25064,13 +25206,31 @@ var DEFAULT_JOB_TIMEOUT_MS = 9e5;
 async function runReadJob(input2) {
   const { meta: meta3, config: config2, octokit } = input2;
   if (!config2.modes[meta3.command]) {
-    log8.info({ runId: meta3.runId, mode: meta3.command }, "engine: mode disabled");
+    log9.info({ runId: meta3.runId, mode: meta3.command }, "engine: mode disabled");
     return { posted: false, reason: `disabled:${meta3.command}` };
   }
   if (meta3.command === "review" && meta3.kind !== "pr") {
-    log8.warn({ runId: meta3.runId, kind: meta3.kind }, "engine: review job without a PR");
+    log9.warn({ runId: meta3.runId, kind: meta3.kind }, "engine: review job without a PR");
     return { posted: false, reason: "unsupported:review-on-issue" };
   }
+  if (meta3.trigger === void 0)
+    return executeJob(input2, void 0);
+  await addReaction(octokit, meta3, "+1");
+  const placeholder = await postPlaceholder(input2);
+  try {
+    return await executeJob(input2, placeholder);
+  } catch (err) {
+    await addReaction(octokit, meta3, "confused");
+    try {
+      await deliver(octokit, meta3, placeholder, failureNotice(err, input2.runUrl));
+    } catch (postErr) {
+      log9.warn({ runId: meta3.runId, error: errorMessage2(postErr) }, "engine: failure notice could not be posted");
+    }
+    throw err;
+  }
+}
+async function executeJob(input2, placeholder) {
+  const { meta: meta3, config: config2, octokit } = input2;
   const startedAt = Date.now();
   let prContext;
   let issueContext;
@@ -25125,7 +25285,7 @@ async function runReadJob(input2) {
     });
     if (run.exitCode !== 0) {
       const failureCategory = classifyAgentFailure(run.stdout, run.stderr);
-      log8.error({ runId: meta3.runId, exitCode: run.exitCode, failureCategory }, "engine: agent exited nonzero");
+      log9.error({ runId: meta3.runId, exitCode: run.exitCode, failureCategory }, "engine: agent exited nonzero");
       throw new Error(`agent exited with code ${run.exitCode} (${failureCategory})`);
     }
     const agent = parseEventStream(run.stdout, run.exitCode);
@@ -25135,22 +25295,28 @@ async function runReadJob(input2) {
     const durationMs = Date.now() - startedAt;
     const ref = { owner: meta3.owner, repo: meta3.repo, number: meta3.number };
     let htmlUrl;
-    if (prContext === void 0) {
+    if (meta3.command === "oc" && meta3.trigger !== void 0) {
+      const answer = withFooter(sanitized, meta3, durationMs);
+      htmlUrl = (await deliver(octokit, meta3, placeholder, answer)).htmlUrl;
+    } else if (prContext === void 0) {
       htmlUrl = await postIssueComment(octokit, ref, withFooter(sanitized, meta3, durationMs));
     } else {
       const structured = meta3.command === "review" ? parseReviewOutput(sanitized) : null;
+      const quote = quoteOf(meta3);
       if (structured === null) {
-        htmlUrl = await postPrReview(octokit, ref, withFooter(sanitized, meta3, durationMs));
+        htmlUrl = await postPrReview(octokit, ref, quote + withFooter(sanitized, meta3, durationMs));
       } else {
-        htmlUrl = await postStructuredReview(octokit, ref, structured, prContext, meta3, durationMs);
+        htmlUrl = await postStructuredReview(octokit, ref, structured, prContext, meta3, durationMs, quote);
       }
+      if (placeholder !== void 0)
+        await removePlaceholder(octokit, meta3, placeholder);
     }
-    log8.info({ runId: meta3.runId, kind: meta3.kind, number: meta3.number, durationMs }, "engine: job posted");
+    log9.info({ runId: meta3.runId, kind: meta3.kind, number: meta3.number, durationMs }, "engine: job posted");
     return { posted: true, htmlUrl };
   } finally {
     if (ownsWorkspace) {
       await rm(workspace, { recursive: true, force: true }).catch((err) => {
-        log8.warn({ runId: meta3.runId, workspace, err }, "engine: workspace cleanup failed");
+        log9.warn({ runId: meta3.runId, workspace, err }, "engine: workspace cleanup failed");
       });
     }
   }
@@ -25169,10 +25335,10 @@ async function errorDetail(res) {
 }
 async function resolveToken(env, deps = {}) {
   const fetchImpl = deps.fetch ?? fetch;
-  const log9 = deps.log ?? ((m) => console.log(m));
+  const log10 = deps.log ?? ((m) => console.log(m));
   const workflowToken = env.GITHUB_TOKEN ?? "";
   const fallback = (reason) => {
-    log9(`openbot: posting as github-actions[bot] (${reason})`);
+    log10(`openbot: posting as github-actions[bot] (${reason})`);
     return { token: workflowToken, source: "workflow" };
   };
   const appUrl = (env.OPENBOT_APP_URL ?? "").trim().replace(/\/+$/, "");
@@ -25202,8 +25368,8 @@ async function resolveToken(env, deps = {}) {
     }
     const token = (await exchangeRes.json()).token;
     if (typeof token !== "string" || token === "") return fallback("token exchange returned no token");
-    log9(`::add-mask::${token}`);
-    log9("openbot: posting as the openbot GitHub App");
+    log10(`::add-mask::${token}`);
+    log10("openbot: posting as the openbot GitHub App");
     return { token, source: "app" };
   } catch (err) {
     return fallback(`token exchange error: ${err instanceof Error ? err.message : String(err)}`);
@@ -25232,6 +25398,7 @@ function parseEventPayload(payload) {
   let comment;
   let issueLike;
   let isPr = false;
+  let triggerKind = "issue";
   if (event === "issue_comment.created") {
     comment = p.comment;
     issueLike = p.issue;
@@ -25240,13 +25407,23 @@ function parseEventPayload(payload) {
     comment = p.comment;
     issueLike = p.pull_request;
     isPr = true;
+    triggerKind = "review";
   } else {
     return null;
   }
   if (comment === void 0 || issueLike === void 0) return null;
+  if (comment.user?.type === "Bot") return null;
+  if (typeof comment.id !== "number") return null;
   const body = typeof comment.body === "string" ? comment.body : "";
   const triggerUser = comment.user?.login ?? "";
-  const commentId = typeof comment.id === "number" ? comment.id : 0;
+  const commentId = comment.id;
+  const trigger = {
+    id: commentId,
+    kind: triggerKind,
+    htmlUrl: typeof comment.html_url === "string" ? comment.html_url : "",
+    body,
+    ...typeof comment.in_reply_to_id === "number" ? { threadId: comment.in_reply_to_id } : {}
+  };
   const number4 = typeof issueLike.number === "number" ? issueLike.number : 0;
   if (number4 <= 0) return null;
   const repository = p.repository;
@@ -25265,6 +25442,7 @@ function parseEventPayload(payload) {
     commentBody: body,
     triggerUser,
     commentId,
+    trigger,
     kind: isPr ? "pr" : "issue",
     defaultBranch,
     cloneUrl
@@ -25272,24 +25450,6 @@ function parseEventPayload(payload) {
 }
 
 // src/failure.ts
-var AGENT_FAILURE = /^agent exited with code -?\d+ \(([a-z_]+)\)$/;
-var HINTS = {
-  provider_auth_or_access: "the provider rejected the API key; check the workflow secret",
-  provider_rate_limit: "the provider rate-limited the request; try again later",
-  model_unavailable: "the configured model is unavailable at the provider; try a different `model` in `.github/openbot.yml`",
-  invalid_request: "the provider rejected the request; check `model` in `.github/openbot.yml`",
-  network: "the provider could not be reached; try again later"
-};
-function failureNotice(err, runUrl) {
-  const message = err instanceof Error ? err.message : "";
-  const category = AGENT_FAILURE.exec(message)?.[1] ?? "internal_error";
-  const hint = HINTS[category];
-  const lines = [
-    `openbot couldn't complete this request (\`${category}\`)${hint ? `: ${hint}` : "."}`
-  ];
-  if (runUrl !== void 0) lines.push("", `See the [workflow run](${runUrl}) for details.`);
-  return lines.join("\n");
-}
 function workflowRunUrl(env) {
   const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: runId } = env;
   if (!server || !repo || !runId) return void 0;
@@ -25323,15 +25483,23 @@ function collectProviderEnv(env) {
 }
 
 // src/index.ts
-async function postGuidance(octo, event, reason) {
-  await octo.issues.createComment({
+function replyContext(event) {
+  return {
     owner: event.owner,
     repo: event.repo,
-    issue_number: event.number,
-    body: `openbot: ${reason}
+    number: event.number,
+    triggerUser: event.triggerUser,
+    trigger: event.trigger
+  };
+}
+async function postGuidance(octo, event, reason) {
+  await postReply(
+    octo,
+    replyContext(event),
+    `openbot: ${reason}
 
 _Inline config in effect: \`${buildInlineConfig()}\` (read-only)._`
-  });
+  );
 }
 var MISSING_MODEL_GUIDANCE = [
   "no model is configured. Add a `model:` line to `.github/openbot.yml` on the",
@@ -25371,12 +25539,7 @@ async function main() {
   });
   if (!config2.modes[parsed.kind]) return;
   if (config2.model.trim() === "") {
-    await octo.issues.createComment({
-      owner: event.owner,
-      repo: event.repo,
-      issue_number: event.number,
-      body: `openbot: ${MISSING_MODEL_GUIDANCE}`
-    });
+    await postReply(octo, replyContext(event), `openbot: ${MISSING_MODEL_GUIDANCE}`);
     return;
   }
   const meta3 = {
@@ -25389,34 +25552,21 @@ async function main() {
     command: parsed.kind,
     model: config2.model,
     triggerUser: event.triggerUser,
-    prompt: parsed.kind === "oc" ? parsed.prompt : void 0
+    prompt: parsed.kind === "oc" ? parsed.prompt : void 0,
+    trigger: event.trigger
   };
   const jobTimeoutRaw = process.env.JOB_TIMEOUT_MS;
   const jobTimeoutMs = jobTimeoutRaw !== void 0 && jobTimeoutRaw !== "" ? Number(jobTimeoutRaw) : void 0;
-  let outcome;
-  try {
-    outcome = await runReadJob({
-      octokit: octo,
-      meta: meta3,
-      config: config2,
-      settings: { providerEnv: collectProviderEnv(process.env) },
-      installationToken: authToken,
-      repoCloneUrl: event.cloneUrl || void 0,
-      jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : void 0
-    });
-  } catch (err) {
-    await octo.issues.createComment({
-      owner: event.owner,
-      repo: event.repo,
-      issue_number: event.number,
-      body: failureNotice(err, workflowRunUrl(process.env))
-    }).catch((postErr) => {
-      console.error(
-        `openbot: failed to post failure notice: ${postErr instanceof Error ? postErr.message : String(postErr)}`
-      );
-    });
-    throw err;
-  }
+  const outcome = await runReadJob({
+    octokit: octo,
+    meta: meta3,
+    config: config2,
+    settings: { providerEnv: collectProviderEnv(process.env) },
+    installationToken: authToken,
+    repoCloneUrl: event.cloneUrl || void 0,
+    jobTimeoutMs: Number.isFinite(jobTimeoutMs) ? jobTimeoutMs : void 0,
+    runUrl: workflowRunUrl(process.env)
+  });
   if (!outcome.posted) {
     console.log(`openbot: nothing posted (${outcome.reason ?? "no outcome"})`);
   }
