@@ -6,7 +6,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { DEFAULT_REPO_CONFIG } from "../src/config/schema.js";
 import { classifyAgentFailure, DEFAULT_JOB_TIMEOUT_MS, runReadJob } from "../src/engine.js";
-import type { OctokitLike, RepoConfig, RunMeta } from "../src/types.js";
+import { placeholderText } from "../src/poster/reply.js";
+import type { OctokitLike, RepoConfig, RunMeta, TriggerComment } from "../src/types.js";
 
 /**
  * Integration tests for the read-job engine (P1 plan Task 11): mocked
@@ -151,6 +152,8 @@ interface MockCalls {
   issuesGet: IssuesGetParams[];
   createReview: CreateReviewParams[];
   createComment: CreateCommentParams[];
+  /** Every non-GET `request` call (reactions, thread replies, edits, deletes). */
+  requests: Array<{ route: string; params: Record<string, unknown> }>;
 }
 
 interface MockHandlers {
@@ -160,6 +163,7 @@ interface MockHandlers {
   issuesGet?: (params: IssuesGetParams) => unknown;
   createReview?: (params: CreateReviewParams) => unknown;
   createComment?: (params: CreateCommentParams) => unknown;
+  request?: (route: string, params: Record<string, unknown>) => unknown;
 }
 
 /**
@@ -175,6 +179,7 @@ function mockOctokit(handlers: MockHandlers = {}): { octokit: OctokitLike; calls
     issuesGet: [],
     createReview: [],
     createComment: [],
+    requests: [],
   };
   const unexpected = (what: string): never => {
     throw new Error(`unexpected octokit call: ${what}`);
@@ -211,6 +216,12 @@ function mockOctokit(handlers: MockHandlers = {}): { octokit: OctokitLike; calls
       },
     },
     request: async (route: string, params: DiffRequestParams) => {
+      if (!route.startsWith("GET ")) {
+        const record = params as unknown as Record<string, unknown>;
+        calls.requests.push({ route, params: record });
+        if (!handlers.request) return unexpected(`request(${route})`);
+        return handlers.request(route, record);
+      }
       calls.diffRequest.push({ route, params });
       if (!handlers.diffRequest) return unexpected("request(diff)");
       return handlers.diffRequest(route, params);
@@ -443,11 +454,21 @@ describe("runReadJob", () => {
     async function runStructured(
       runId: string,
       createReview: (params: unknown) => unknown,
+      trigger?: TriggerComment,
     ): Promise<{ calls: ReturnType<typeof mockOctokit>["calls"]; outcome: unknown }> {
       const { octokit, calls } = mockOctokit({
         ...prHandlers("cafef00d", "unused"),
         diffRequest: () => ({ data: HUNK_DIFF }),
         createReview,
+        // Only a job with a trigger comment may react or post a placeholder.
+        ...(trigger === undefined
+          ? {}
+          : {
+              createComment: () => ({
+                data: { id: 77, html_url: "https://example.test/comment/77" },
+              }),
+              request: () => ({ data: {} }),
+            }),
       });
       const dir = await mkdtemp(join(tmpdir(), "openbot-structured-test-"));
       const ws = join(dir, "ws");
@@ -458,7 +479,7 @@ describe("runReadJob", () => {
       try {
         const outcome = await runReadJob({
           octokit,
-          meta: prMeta(runId),
+          meta: trigger === undefined ? prMeta(runId) : { ...prMeta(runId), trigger },
           config: DEFAULT_REPO_CONFIG,
           settings: { providerEnv: { ENGINE_FAKE_TEXT_FILE: textFile } },
           installationToken: INSTALL_TOKEN,
@@ -504,6 +525,30 @@ describe("runReadJob", () => {
       expect(retry.comments).toBeUndefined();
       expect(retry.body).toContain("Magic number");
       expect(retry.body).toContain("`src/engine.ts:2`");
+    });
+
+    it("puts the quoted command above the verdict, also on the 422 retry", async () => {
+      const trigger: TriggerComment = {
+        id: 501,
+        kind: "issue",
+        htmlUrl: "https://example.test/c/501",
+        body: "/review",
+      };
+      const quote = "> @alice asked ([link](https://example.test/c/501)):\n> /review\n\n";
+      let attempt = 0;
+      const { calls } = await runStructured(
+        "run-structured-quote",
+        () => {
+          attempt += 1;
+          if (attempt === 1) throw Object.assign(new Error("Unprocessable Entity"), { status: 422 });
+          return { data: { html_url: "https://example.test/review/quoted" } };
+        },
+        trigger,
+      );
+      expect(calls.createReview).toHaveLength(2);
+      for (const review of calls.createReview) {
+        expect(review.body?.startsWith(`${quote}**Review:** 1 finding (1 warning).`)).toBe(true);
+      }
     });
   });
 
@@ -723,6 +768,280 @@ describe("runReadJob", () => {
       // The issue path never touches the PR endpoints.
       expect(calls.pullsGet).toEqual([]);
       expect(calls.createReview).toEqual([]);
+    });
+  });
+
+  describe("trigger comment: reaction, placeholder and reply (no git needed)", () => {
+    const RUN_URL = "https://example.test/actions/runs/9";
+    const ISSUE_TRIGGER: TriggerComment = {
+      id: 501,
+      kind: "issue",
+      htmlUrl: "https://example.test/c/501",
+      body: "/oc check this please",
+    };
+    const THREAD_TRIGGER: TriggerComment = {
+      id: 601,
+      kind: "review",
+      htmlUrl: "https://example.test/r/601",
+      body: "/oc check the retry loop",
+      threadId: 600,
+    };
+    const QUOTE = "> @alice asked ([link](https://example.test/c/501)):\n> /oc check this please\n\n";
+    const REACT_ISSUE = "POST /repos/{owner}/{repo}/issues/comments/{comment_id}/reactions";
+    const REACT_REVIEW = "POST /repos/{owner}/{repo}/pulls/comments/{comment_id}/reactions";
+    const THREAD_REPLY = "POST /repos/{owner}/{repo}/pulls/{pull_number}/comments/{comment_id}/replies";
+    const EDIT_ISSUE = "PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}";
+    const EDIT_REVIEW = "PATCH /repos/{owner}/{repo}/pulls/comments/{comment_id}";
+    const DELETE_ISSUE = "DELETE /repos/{owner}/{repo}/issues/comments/{comment_id}";
+
+    const ISSUE_HANDLERS: MockHandlers = {
+      issuesGet: () => ({
+        data: { number: 5, title: "Something is off", body: "It flickers.", user: { login: "carol" } },
+      }),
+      listComments: () => ({ data: [] }),
+    };
+
+    /** Comment ids 77, 78, … in posting order. */
+    function commentCounter(): (params: CreateCommentParams) => unknown {
+      let next = 77;
+      return () => {
+        const id = next;
+        next += 1;
+        return { data: { id, html_url: `https://example.test/comment/${id}` } };
+      };
+    }
+
+    /** Raw-request handler: reactions, thread replies, edits and deletes succeed. */
+    function okRequests(route: string): unknown {
+      if (route === THREAD_REPLY) {
+        return { data: { id: 900, html_url: "https://example.test/thread/900" } };
+      }
+      return { data: {} };
+    }
+
+    let root: string | undefined;
+
+    beforeEach(async () => {
+      root = await mkdtemp(join(tmpdir(), "openbot-engine-trigger-"));
+    });
+
+    afterEach(async () => {
+      if (root !== undefined) await rm(root, { recursive: true, force: true });
+    });
+
+    async function run(
+      meta: RunMeta,
+      handlers: MockHandlers,
+      providerEnv: Record<string, string> = {},
+      config: RepoConfig = DEFAULT_REPO_CONFIG,
+    ): Promise<{ calls: MockCalls; result: unknown }> {
+      if (root === undefined) throw new Error("fixture missing");
+      await writeFile(join(root, "run"), FAKE_RUN_SOURCE, "utf8");
+      const { octokit, calls } = mockOctokit(handlers);
+      const result = await runReadJob({
+        octokit,
+        meta,
+        config,
+        settings: { providerEnv },
+        installationToken: INSTALL_TOKEN,
+        workspaceDir: root,
+        runUrl: RUN_URL,
+      }).catch((error: unknown) => error);
+      return { calls, result };
+    }
+
+    function requestsTo(calls: MockCalls, route: string): Array<Record<string, unknown>> {
+      return calls.requests.filter((r) => r.route === route).map((r) => r.params);
+    }
+
+    it("/oc on an issue: thumbs-up, quoted placeholder, then the answer edited into it", async () => {
+      const { calls, result } = await run(
+        { ...issueMeta("run-trigger-issue"), trigger: ISSUE_TRIGGER },
+        { ...ISSUE_HANDLERS, createComment: commentCounter(), request: okRequests },
+      );
+
+      expect(result).toEqual({ posted: true, htmlUrl: "https://example.test/comment/77" });
+      expect(requestsTo(calls, REACT_ISSUE)).toEqual([
+        { owner: "acme", repo: "widget", comment_id: 501, content: "+1" },
+      ]);
+      expect(calls.createComment).toHaveLength(1);
+      const placeholder = placeholderText("oc", "run-trigger-issue", RUN_URL);
+      expect(calls.createComment[0]?.body).toBe(`${QUOTE}${placeholder}`);
+      const edits = requestsTo(calls, EDIT_ISSUE);
+      expect(edits).toHaveLength(1);
+      expect(edits[0]?.comment_id).toBe(77);
+      const body = edits[0]?.body as string;
+      expect(body.startsWith(`${QUOTE}${FINAL_TEXT}`)).toBe(true);
+      expect(body).toMatch(footerRegex("oc", "run-trigger-issue"));
+      expect(body).not.toContain("⏳");
+    });
+
+    it("/oc on a PR conversation is answered with a comment, not a review", async () => {
+      const { calls, result } = await run(
+        { ...prMeta("run-trigger-pr-oc", "oc"), trigger: ISSUE_TRIGGER },
+        { ...prHandlers("deadbeef", "unused"), createComment: commentCounter(), request: okRequests },
+      );
+
+      expect(result).toEqual({ posted: true, htmlUrl: "https://example.test/comment/77" });
+      expect(calls.createReview).toEqual([]);
+      expect(calls.createComment).toHaveLength(1);
+      expect(calls.createComment[0]?.issue_number).toBe(11);
+      const edits = requestsTo(calls, EDIT_ISSUE);
+      expect(edits).toHaveLength(1);
+      expect(edits[0]?.body as string).toContain(FINAL_TEXT);
+    });
+
+    it("/oc in an inline diff thread is answered inside that thread, without a quote", async () => {
+      const { calls, result } = await run(
+        { ...prMeta("run-trigger-thread", "oc"), trigger: THREAD_TRIGGER },
+        { ...prHandlers("deadbeef", "unused"), request: okRequests },
+      );
+
+      expect(result).toEqual({ posted: true, htmlUrl: "https://example.test/thread/900" });
+      expect(requestsTo(calls, REACT_REVIEW)).toEqual([
+        { owner: "acme", repo: "widget", comment_id: 601, content: "+1" },
+      ]);
+      // The reply targets the thread's opening comment, not the reply that
+      // carried the command.
+      expect(requestsTo(calls, THREAD_REPLY)).toEqual([
+        {
+          owner: "acme",
+          repo: "widget",
+          pull_number: 11,
+          comment_id: 600,
+          body: placeholderText("oc", "run-trigger-thread", RUN_URL),
+        },
+      ]);
+      const edits = requestsTo(calls, EDIT_REVIEW);
+      expect(edits).toHaveLength(1);
+      expect(edits[0]?.comment_id).toBe(900);
+      const body = edits[0]?.body as string;
+      expect(body.startsWith(FINAL_TEXT)).toBe(true);
+      expect(body).toMatch(footerRegex("oc", "run-trigger-thread"));
+      expect(calls.createComment).toEqual([]);
+      expect(calls.createReview).toEqual([]);
+    });
+
+    it("/review: quoted placeholder comment, review with the quote on top, placeholder deleted", async () => {
+      const trigger: TriggerComment = { ...THREAD_TRIGGER, body: "/review" };
+      const quote = "> @alice asked ([link](https://example.test/r/601)):\n> /review\n\n";
+      const { calls, result } = await run(
+        { ...prMeta("run-trigger-review"), trigger },
+        {
+          ...prHandlers("deadbeef", "https://example.test/review/1"),
+          createComment: commentCounter(),
+          request: okRequests,
+        },
+      );
+
+      expect(result).toEqual({ posted: true, htmlUrl: "https://example.test/review/1" });
+      // Even when typed in an inline thread, the placeholder is a conversation
+      // comment: the review it stands in for is not part of that thread.
+      expect(requestsTo(calls, THREAD_REPLY)).toEqual([]);
+      expect(calls.createComment).toHaveLength(1);
+      expect(calls.createComment[0]?.body).toBe(
+        `${quote}${placeholderText("review", "run-trigger-review", RUN_URL)}`,
+      );
+      expect(calls.createReview).toHaveLength(1);
+      const body = calls.createReview[0]?.body as string;
+      expect(body.startsWith(`${quote}${FINAL_TEXT}`)).toBe(true);
+      expect(body).toMatch(footerRegex("review", "run-trigger-review"));
+      expect(requestsTo(calls, DELETE_ISSUE)).toEqual([
+        { owner: "acme", repo: "widget", comment_id: 77 },
+      ]);
+    });
+
+    it("a failed run turns the placeholder into a failure notice, adds a confused reaction, and still throws", async () => {
+      const { calls, result } = await run(
+        { ...prMeta("run-trigger-fail", "oc"), trigger: ISSUE_TRIGGER },
+        { ...prHandlers("deadbeef", "unused"), createComment: commentCounter(), request: okRequests },
+        { ENGINE_FAKE_EXIT_CODE: "7", ENGINE_FAKE_STDERR: "401 Unauthorized nvapi-never-post-this" },
+      );
+
+      expect(result).toBeInstanceOf(Error);
+      expect((result as Error).message).toContain("agent exited with code 7 (provider_auth_or_access)");
+      expect(requestsTo(calls, REACT_ISSUE).map((p) => p.content)).toEqual(["+1", "confused"]);
+      const edits = requestsTo(calls, EDIT_ISSUE);
+      expect(edits).toHaveLength(1);
+      expect(edits[0]?.comment_id).toBe(77);
+      const body = edits[0]?.body as string;
+      expect(body.startsWith(`${QUOTE}openbot couldn't complete this request (\`provider_auth_or_access\`)`)).toBe(true);
+      expect(body).toContain(RUN_URL);
+      expect(body).not.toContain("nvapi-never-post-this");
+      expect(calls.createComment).toHaveLength(1);
+      expect(calls.createReview).toEqual([]);
+    });
+
+    it("still posts the answer when the placeholder could not be posted", async () => {
+      let attempt = 0;
+      const { calls, result } = await run(
+        { ...issueMeta("run-trigger-no-placeholder"), trigger: ISSUE_TRIGGER },
+        {
+          ...ISSUE_HANDLERS,
+          createComment: () => {
+            attempt += 1;
+            if (attempt === 1) throw new Error("placeholder rejected");
+            return { data: { id: 78, html_url: "https://example.test/comment/78" } };
+          },
+          request: okRequests,
+        },
+      );
+
+      expect(result).toEqual({ posted: true, htmlUrl: "https://example.test/comment/78" });
+      expect(calls.createComment).toHaveLength(2);
+      expect(calls.createComment[1]?.body?.startsWith(`${QUOTE}${FINAL_TEXT}`)).toBe(true);
+      expect(requestsTo(calls, EDIT_ISSUE)).toEqual([]);
+    });
+
+    it("posts the answer fresh and removes the placeholder when the edit is rejected", async () => {
+      const { calls, result } = await run(
+        { ...issueMeta("run-trigger-edit-fails"), trigger: ISSUE_TRIGGER },
+        {
+          ...ISSUE_HANDLERS,
+          createComment: commentCounter(),
+          request: (route) => {
+            if (route === EDIT_ISSUE) throw new Error("edit rejected");
+            return okRequests(route);
+          },
+        },
+      );
+
+      expect(result).toEqual({ posted: true, htmlUrl: "https://example.test/comment/78" });
+      expect(calls.createComment).toHaveLength(2);
+      expect(calls.createComment[1]?.body?.startsWith(`${QUOTE}${FINAL_TEXT}`)).toBe(true);
+      expect(requestsTo(calls, DELETE_ISSUE)).toEqual([
+        { owner: "acme", repo: "widget", comment_id: 77 },
+      ]);
+    });
+
+    it("a rejected reaction never fails the run", async () => {
+      const { calls, result } = await run(
+        { ...issueMeta("run-trigger-no-reaction"), trigger: ISSUE_TRIGGER },
+        {
+          ...ISSUE_HANDLERS,
+          createComment: commentCounter(),
+          request: (route) => {
+            if (route === REACT_ISSUE) throw new Error("reactions are off");
+            return okRequests(route);
+          },
+        },
+      );
+
+      expect(result).toEqual({ posted: true, htmlUrl: "https://example.test/comment/77" });
+      expect(requestsTo(calls, EDIT_ISSUE)).toHaveLength(1);
+    });
+
+    it("a disabled mode gets no reaction and no placeholder", async () => {
+      const { calls, result } = await run(
+        { ...issueMeta("run-trigger-disabled"), trigger: ISSUE_TRIGGER },
+        {},
+        {},
+        configWith({ oc: false }),
+      );
+
+      expect(result).toEqual({ posted: false, reason: "disabled:oc" });
+      expect(calls.requests).toEqual([]);
+      expect(calls.createComment).toEqual([]);
     });
   });
 

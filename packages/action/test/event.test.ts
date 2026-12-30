@@ -64,6 +64,55 @@ describe("parseEventPayload", () => {
     expect(ev!.triggerUser).toBe("bob");
   });
 
+  it("describes a conversation comment as the trigger to reply to", () => {
+    const payload = issueCommentEvent(true) as { comment: Record<string, unknown> };
+    payload.comment.html_url = "https://github.com/acme/widget/pull/7#issuecomment-42";
+    const ev = parseEventPayload(payload);
+    expect(ev!.trigger).toEqual({
+      id: 42,
+      kind: "issue",
+      htmlUrl: "https://github.com/acme/widget/pull/7#issuecomment-42",
+      body: "/review",
+    });
+  });
+
+  it("describes an inline diff comment as a review trigger", () => {
+    const payload = reviewCommentEvent() as { comment: Record<string, unknown> };
+    payload.comment.html_url = "https://github.com/acme/widget/pull/11#discussion_r43";
+    const ev = parseEventPayload(payload);
+    expect(ev!.trigger).toEqual({
+      id: 43,
+      kind: "review",
+      htmlUrl: "https://github.com/acme/widget/pull/11#discussion_r43",
+      body: "/oc fix the loop",
+    });
+  });
+
+  it("records the thread's opening comment when the trigger is itself a reply", () => {
+    const payload = reviewCommentEvent() as { comment: Record<string, unknown> };
+    payload.comment.in_reply_to_id = 40;
+    const ev = parseEventPayload(payload);
+    expect(ev!.trigger.threadId).toBe(40);
+  });
+
+  it("leaves the link empty when the payload has none", () => {
+    const ev = parseEventPayload(issueCommentEvent(false));
+    expect(ev!.trigger.htmlUrl).toBe("");
+    expect(ev!.trigger.threadId).toBeUndefined();
+  });
+
+  it("ignores comments written by a bot", () => {
+    const payload = reviewCommentEvent() as { comment: Record<string, unknown> };
+    payload.comment.user = { login: "openbot-review[bot]", type: "Bot" };
+    expect(parseEventPayload(payload)).toBeNull();
+  });
+
+  it("returns null when the comment has no id", () => {
+    const payload = issueCommentEvent(true) as { comment: Record<string, unknown> };
+    delete payload.comment.id;
+    expect(parseEventPayload(payload)).toBeNull();
+  });
+
   it("returns null for unsupported events (push, schedule, closed)", () => {
     expect(parseEventPayload({ event: "push" })).toBeNull();
     expect(parseEventPayload({ event: "issues.closed", issue: {}, comment: {} })).toBeNull();

@@ -9,6 +9,8 @@
  */
 import { readFile } from "node:fs/promises";
 
+import type { TriggerComment } from "@openbot/core";
+
 /** Normalized trigger event, ready for command parsing and the engine. */
 export interface ActionEvent {
   owner: string;
@@ -21,8 +23,10 @@ export interface ActionEvent {
   commentBody: string;
   /** Login of the user who wrote the comment. */
   triggerUser: string;
-  /** Comment id (for future reply threading). */
+  /** Comment id. */
   commentId: number;
+  /** The comment to react to and reply to. */
+  trigger: TriggerComment;
   /** Engine job kind. */
   kind: "pr" | "issue";
   /** Default branch of the repository (config load ref). */
@@ -34,7 +38,10 @@ export interface ActionEvent {
 interface CommentPayload {
   id?: number;
   body?: string;
-  user?: { login?: string } | null;
+  html_url?: string;
+  /** Set on an inline diff comment that replies to another one. */
+  in_reply_to_id?: number;
+  user?: { login?: string; type?: string } | null;
 }
 
 /**
@@ -43,6 +50,8 @@ interface CommentPayload {
  * Handled: `issue_comment.created` (issue or PR conversation comment) and
  * `pull_request_review_comment.created`. Everything else → `null`.
  * Malformed payloads → `null` (fail closed; the caller exits silently).
+ * Comments written by a bot → `null`, so the bot's own replies (which are
+ * not quoted inside an inline diff thread) can never start a run.
  */
 export async function parseEventFile(eventPath: string): Promise<ActionEvent | null> {
   let payload: unknown;
@@ -71,6 +80,7 @@ export function parseEventPayload(payload: unknown): ActionEvent | null {
   let comment: CommentPayload | undefined;
   let issueLike: Record<string, unknown> | undefined;
   let isPr = false;
+  let triggerKind: TriggerComment["kind"] = "issue";
 
   if (event === "issue_comment.created") {
     comment = p.comment as CommentPayload | undefined;
@@ -80,14 +90,25 @@ export function parseEventPayload(payload: unknown): ActionEvent | null {
     comment = p.comment as CommentPayload | undefined;
     issueLike = p.pull_request as Record<string, unknown> | undefined;
     isPr = true;
+    triggerKind = "review";
   } else {
     return null; // unsupported event — the action exits silently
   }
 
   if (comment === undefined || issueLike === undefined) return null;
+  if (comment.user?.type === "Bot") return null;
+  // Without an id there is nothing to react or reply to.
+  if (typeof comment.id !== "number") return null;
   const body = typeof comment.body === "string" ? comment.body : "";
   const triggerUser = comment.user?.login ?? "";
-  const commentId = typeof comment.id === "number" ? comment.id : 0;
+  const commentId = comment.id;
+  const trigger: TriggerComment = {
+    id: commentId,
+    kind: triggerKind,
+    htmlUrl: typeof comment.html_url === "string" ? comment.html_url : "",
+    body,
+    ...(typeof comment.in_reply_to_id === "number" ? { threadId: comment.in_reply_to_id } : {}),
+  };
   const number = typeof issueLike.number === "number" ? issueLike.number : 0;
   if (number <= 0) return null;
 
@@ -110,6 +131,7 @@ export function parseEventPayload(payload: unknown): ActionEvent | null {
     commentBody: body,
     triggerUser,
     commentId,
+    trigger,
     kind: isPr ? "pr" : "issue",
     defaultBranch,
     cloneUrl,

@@ -75,9 +75,12 @@ export interface OctokitLike {
       repo: string;
       issue_number: number;
       body: string;
-    }): Promise<{ data: { html_url?: string } }>;
+    }): Promise<{ data: { id?: number; html_url?: string } }>;
   };
-  /** Raw request escape hatch (used for the diff media-type fetch). */
+  /**
+   * Raw request escape hatch: the diff media-type fetch, and the reaction,
+   * thread-reply, edit and delete endpoints used by the reply poster.
+   */
   request(route: string, params?: Record<string, unknown>): Promise<{ data: any }>;
 }
 
@@ -144,6 +147,29 @@ export interface AgentResult {
   sessionId?: string;
 }
 
+/**
+ * The comment that carried the command. The bot reacts to it and attaches its
+ * response to it (see `poster/reply.ts`).
+ */
+export interface TriggerComment {
+  id: number;
+  /**
+   * `issue`: a comment on an issue or on a PR's conversation tab (a flat
+   * list, no threads). `review`: an inline comment on a PR diff, which has a
+   * real reply thread.
+   */
+  kind: "issue" | "review";
+  /** Link to the comment; `""` when the payload carried none. */
+  htmlUrl: string;
+  /** The comment text, quoted back in replies that are not in a thread. */
+  body: string;
+  /**
+   * For a `review` comment that is itself a reply: the id of the comment
+   * that opened the thread. GitHub only accepts replies to that one.
+   */
+  threadId?: number;
+}
+
 /** Identifies and traces a single run end to end. */
 export interface RunMeta {
   runId: string;
@@ -156,6 +182,12 @@ export interface RunMeta {
   prompt?: string;
   triggerUser: string;
   model: string;
+  /**
+   * The command comment. When absent (a job queued before this field
+   * existed) the engine neither reacts nor posts a placeholder, and posts
+   * its result as a new review or comment.
+   */
+  trigger?: TriggerComment;
 }
 
 /** Install-level settings (stored encrypted where needed). */

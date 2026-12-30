@@ -6,7 +6,17 @@ import { fetchIssueContext } from "./context/issue.js";
 import { fetchPrContext } from "./context/pr.js";
 import { makeLogger } from "./log.js";
 import { parseEventStream } from "./parser/events.js";
+import { failureNotice } from "./poster/failure.js";
 import { postIssueComment, postPrReview, withFooter } from "./poster/post.js";
+import {
+  addReaction,
+  deleteReply,
+  editReply,
+  placeholderText,
+  postReply,
+  quoteOf,
+  type PostedReply,
+} from "./poster/reply.js";
 import { buildOcPrompt } from "./prompts/oc.js";
 import { buildReviewPrompt } from "./prompts/review.js";
 import { commentableLines } from "./review/diff-lines.js";
@@ -23,7 +33,8 @@ const log = makeLogger("engine");
  * Post a parsed review: inline comments on commentable diff lines, the rest
  * in the summary body. GitHub rejects the whole review (422) if any inline
  * comment cannot be placed, so on 422 retry once with every finding in the
- * body and no inline comments.
+ * body and no inline comments. `quote` (the command being answered, or "")
+ * opens the summary body on both attempts.
  */
 async function postStructuredReview(
   octokit: OctokitLike,
@@ -32,10 +43,11 @@ async function postStructuredReview(
   prContext: PrContext,
   meta: RunMeta,
   durationMs: number,
+  quote: string,
 ): Promise<string> {
   const rendered = renderReview(output, commentableLines(prContext));
   try {
-    return await postPrReview(octokit, ref, withFooter(rendered.body, meta, durationMs), {
+    return await postPrReview(octokit, ref, quote + withFooter(rendered.body, meta, durationMs), {
       commitId: prContext.headSha,
       comments: rendered.comments,
     });
@@ -47,8 +59,88 @@ async function postStructuredReview(
       "engine: inline review comments rejected; retrying with findings in the body",
     );
     const flat = renderReview(output, new Map());
-    return postPrReview(octokit, ref, withFooter(flat.body, meta, durationMs));
+    return postPrReview(octokit, ref, quote + withFooter(flat.body, meta, durationMs));
   }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Where a reply to the trigger comment goes. A `/review` is announced and
+ * reported in the conversation even when it was typed in an inline diff
+ * thread, because the review it produces is not part of that thread.
+ */
+function replyOptions(meta: RunMeta): { inThread?: boolean } {
+  return meta.command === "review" ? { inThread: false } : {};
+}
+
+/**
+ * Post the "working on it" placeholder. Best-effort: a job without a
+ * placeholder still runs and still posts its result.
+ */
+async function postPlaceholder(input: ReadJobInput): Promise<PostedReply | undefined> {
+  const { octokit, meta } = input;
+  try {
+    const reply = await postReply(
+      octokit,
+      meta,
+      placeholderText(meta.command, meta.runId, input.runUrl),
+      replyOptions(meta),
+    );
+    // Without an id the placeholder can be neither edited nor deleted.
+    return reply.id === 0 ? undefined : reply;
+  } catch (err) {
+    log.warn(
+      { runId: meta.runId, error: errorMessage(err) },
+      "engine: placeholder could not be posted",
+    );
+    return undefined;
+  }
+}
+
+/** Delete the placeholder, best-effort. */
+async function removePlaceholder(
+  octokit: OctokitLike,
+  meta: RunMeta,
+  placeholder: PostedReply,
+): Promise<void> {
+  try {
+    await deleteReply(octokit, meta, placeholder);
+  } catch (err) {
+    log.warn(
+      { runId: meta.runId, error: errorMessage(err) },
+      "engine: placeholder could not be removed",
+    );
+  }
+}
+
+/**
+ * Put `text` where the placeholder is: edit it in place, or, when there is no
+ * placeholder or the edit is rejected, post a fresh reply (and remove the
+ * placeholder so it does not linger).
+ */
+async function deliver(
+  octokit: OctokitLike,
+  meta: RunMeta,
+  placeholder: PostedReply | undefined,
+  text: string,
+): Promise<PostedReply> {
+  if (placeholder !== undefined) {
+    try {
+      await editReply(octokit, meta, placeholder, text);
+      return placeholder;
+    } catch (err) {
+      log.warn(
+        { runId: meta.runId, error: errorMessage(err) },
+        "engine: placeholder could not be edited; posting a new reply",
+      );
+    }
+  }
+  const fresh = await postReply(octokit, meta, text, replyOptions(meta));
+  if (placeholder !== undefined) await removePlaceholder(octokit, meta, placeholder);
+  return fresh;
 }
 
 export type AgentFailureCategory =
@@ -127,6 +219,12 @@ export interface ReadJobInput {
    * the number.
    */
   jobTimeoutMs?: number;
+  /**
+   * Link to where this run can be watched (the Action's workflow run page).
+   * Shown in the placeholder and in a failure notice; omitted when the caller
+   * has no such page.
+   */
+  runUrl?: string;
 }
 
 /**
@@ -154,11 +252,21 @@ export const DEFAULT_JOB_TIMEOUT_MS = 900_000;
  *    RAW agent output (throws on any configured key value — the error
  *    propagates, NOTHING is posted), then `sanitizeText` redacts
  *    secret-shaped matches in place;
- * 6. post — PR → `postPrReview` (review event `COMMENT` only), issue →
- *    `postIssueComment`, with the run footer appended;
+ * 6. post — with the run footer appended. A `/review` is a PR review (review
+ *    event `COMMENT` only). An `/oc` answer is a reply to the trigger
+ *    comment; without `meta.trigger` it is posted as before (PR → review,
+ *    issue → `postIssueComment`);
  * 7. cleanup — a prepared (engine-owned) workspace is removed best-effort in
  *    a `finally` block on EVERY exit path; a caller-provided `workspaceDir`
  *    is never touched.
+ *
+ * When `meta.trigger` is set, an accepted job (past the gates of step 1) also
+ * acknowledges the trigger comment: a thumbs-up reaction, then a placeholder
+ * reply. An `/oc` answer replaces the placeholder in place; a `/review`
+ * opens with the quoted command and the placeholder is deleted. If the job
+ * fails, a confused reaction is added and the placeholder becomes a failure
+ * notice (fixed category only, never raw output). All of this is best-effort
+ * and never changes the job's result.
  *
  * Resolves with `{ posted: true, htmlUrl }` after a successful post.
  * Every other failure — context fetch, clone, agent spawn, timeout,
@@ -180,6 +288,33 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
     return { posted: false, reason: "unsupported:review-on-issue" };
   }
 
+  // No trigger comment to answer: run and post exactly as before.
+  if (meta.trigger === undefined) return executeJob(input, undefined);
+
+  await addReaction(octokit, meta, "+1");
+  const placeholder = await postPlaceholder(input);
+  try {
+    return await executeJob(input, placeholder);
+  } catch (err) {
+    await addReaction(octokit, meta, "confused");
+    try {
+      await deliver(octokit, meta, placeholder, failureNotice(err, input.runUrl));
+    } catch (postErr) {
+      log.warn(
+        { runId: meta.runId, error: errorMessage(postErr) },
+        "engine: failure notice could not be posted",
+      );
+    }
+    throw err;
+  }
+}
+
+/** Steps 2 to 7 of `runReadJob`: everything after the gates. */
+async function executeJob(
+  input: ReadJobInput,
+  placeholder: PostedReply | undefined,
+): Promise<Outcome> {
+  const { meta, config, octokit } = input;
   const startedAt = Date.now();
 
   // 2) Context, by kind.
@@ -280,11 +415,16 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
     assertNoConfiguredSecrets(agent.finalText, knownSecrets);
     const { text: sanitized } = sanitizeText(agent.finalText, knownSecrets);
 
-    // 6) Footer + post: PR → COMMENT review, issue → comment.
+    // 6) Footer + post. An /oc answer replies to the trigger comment (taking
+    //    the placeholder's place); a job without a trigger posts as before:
+    //    PR → COMMENT review, issue → comment.
     const durationMs = Date.now() - startedAt;
     const ref = { owner: meta.owner, repo: meta.repo, number: meta.number };
     let htmlUrl: string;
-    if (prContext === undefined) {
+    if (meta.command === "oc" && meta.trigger !== undefined) {
+      const answer = withFooter(sanitized, meta, durationMs);
+      htmlUrl = (await deliver(octokit, meta, placeholder, answer)).htmlUrl;
+    } else if (prContext === undefined) {
       htmlUrl = await postIssueComment(octokit, ref, withFooter(sanitized, meta, durationMs));
     } else {
       // A /review run asks the model for structured findings. When they parse,
@@ -292,11 +432,24 @@ export async function runReadJob(input: ReadJobInput): Promise<Outcome> {
       // blocking/warning findings become inline comments. Anything else
       // (an /oc run, or a review whose JSON did not parse) is posted as text.
       const structured = meta.command === "review" ? parseReviewOutput(sanitized) : null;
+      // The review opens with the command it answers ("" without a trigger).
+      const quote = quoteOf(meta);
       if (structured === null) {
-        htmlUrl = await postPrReview(octokit, ref, withFooter(sanitized, meta, durationMs));
+        htmlUrl = await postPrReview(octokit, ref, quote + withFooter(sanitized, meta, durationMs));
       } else {
-        htmlUrl = await postStructuredReview(octokit, ref, structured, prContext, meta, durationMs);
+        htmlUrl = await postStructuredReview(
+          octokit,
+          ref,
+          structured,
+          prContext,
+          meta,
+          durationMs,
+          quote,
+        );
       }
+      // The review is a new post (GitHub cannot turn a comment into one), so
+      // the placeholder has served its purpose.
+      if (placeholder !== undefined) await removePlaceholder(octokit, meta, placeholder);
     }
 
     log.info(

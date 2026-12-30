@@ -23,6 +23,8 @@ openbot runs [OpenCode](https://opencode.ai) against your pull requests and issu
 - `/review` on a pull request posts a code review. The review has a verdict line, a short summary, and inline comments on the lines that need attention.
 - `/oc <prompt>` on a pull request or an issue posts a direct answer to your prompt.
 
+openbot reacts to your command with 👍, shows a placeholder while it works, and replies to your comment: in the same thread on an inline diff comment, with a quote of your command everywhere else.
+
 The agent is **read-only**. It can read the checked-out code, but it cannot run shell commands, edit or write files, or fetch URLs. Everything it says is scanned for secrets before it is posted.
 
 openbot works with any LLM provider that OpenCode supports (Anthropic, OpenAI, OpenCode Zen, OpenRouter, Google, Groq, Mistral, xAI, NVIDIA NIM, and the rest of the [models.dev](https://models.dev) catalog). You can store the API key under the provider's usual variable name or under one universal variable, `OPENCODE_API_KEY`.
@@ -110,17 +112,34 @@ jobs:
 | Command | Where | What happens |
 | --- | --- | --- |
 | `/review` | Pull request | Posts a review (event `COMMENT`) with a verdict line, a summary, and inline comments on blocking issues and warnings. |
-| `/oc <prompt>` | Pull request or issue | Posts a comment answering `<prompt>`. The prompt is passed verbatim, newlines included. On a PR the agent also sees the diff and the checked-out code. |
+| `/oc <prompt>` | Pull request or issue | Replies to your comment with an answer to `<prompt>`. The prompt is passed verbatim, newlines included. On a PR the agent also sees the diff and the checked-out code. |
 
 Rules:
 
 - The command must be the **first token** of the comment and must be followed by whitespace or the end of the comment. `/reviews`, `/octocat` and `please /review this` are ignored.
-- Only users with **admin, maintain or write** permission on the repository can trigger openbot. Comments from everyone else are ignored without a reply.
+- Only users with **admin, maintain or write** permission on the repository can trigger openbot. Comments from everyone else are ignored without a reply or a reaction.
 - Comments from bots are always ignored, which prevents loops.
 - `/oc` with no prompt gets the reply `usage: /oc <prompt>`.
 - `/review` on an issue gets a pointer: ``/review` only works on pull requests. On an issue, use `/oc <prompt>` instead.``
 - Any other `/command` is ignored.
 - If a command is disabled in `modes`, openbot stays silent.
+
+### How openbot replies
+
+Once a run is accepted (you have write access and the command is enabled), openbot reacts to your comment with 👍. If the run fails, it adds a 😕 reaction as well.
+
+| You comment | While the run is in progress | When it finishes |
+| --- | --- | --- |
+| `/oc` on an inline diff comment (Files changed) | A reply in that thread with a line such as "⏳ Reading the codebase…" | The same reply, edited into the answer |
+| `/oc` on a PR conversation or an issue | A new comment that quotes your command, then a line such as "⏳ Reading the codebase…" | The same comment, edited into the answer |
+| `/review` | A new comment that quotes your command, then a line such as "⏳ Reviewing the changes…" | The placeholder is deleted and the review is posted, with the quote above the verdict line |
+
+- The placeholder line is picked from a list of phrases for each command, so it varies from run to run. It says what kind of work is under way and does not track the run's progress.
+- GitHub only has reply threads on inline diff comments. On the conversation tab and on issues, a reply is a new comment, so openbot opens it with a quote of your command and a link back to it. A quoted command can't trigger a new run, because a command has to be the first thing in a comment.
+- With the Action, the placeholder links to the workflow run. If a placeholder never changes, the job was killed before it could report; the link shows what happened.
+- The usage, pointer and "set `model:`" replies are posted the same way.
+- GitHub sends notification emails when a comment is created, not when it is edited, so the email for an `/oc` run shows the placeholder. Reviews are new posts and arrive in full.
+- Thread replies need the `pull_request_review_comment` trigger, which only the Action handles. The App listens for conversation and issue comments.
 
 ---
 
@@ -460,8 +479,10 @@ Deploy it behind TLS as a single process. Budgets reset at 00:00 UTC.
 8. **Prompt.** openbot builds the prompt from PR metadata, comments, and the diff (capped at `max_diff_bytes`, with a truncation note), plus the review or `/oc` instructions. Everything taken from GitHub is marked as untrusted data.
 9. **Agent.** It runs `opencode run --model <model> --standalone --format json <prompt>` in a hardened environment (see below), and kills the agent at the timeout.
 10. **Parse and sanitize.** openbot reads the JSON event stream and takes the final assistant message. If it contains a provider key verbatim, the job fails. Anything that looks like a secret is replaced with `[REDACTED]`.
-11. **Post.** `/review` gets a structured review with inline comments (or the plain-text fallback). `/oc` gets a comment.
-12. **On failure.** The Action posts a short failure notice (see below) and fails the workflow. The App logs the failure and marks the job failed.
+11. **Post.** `/review` gets a structured review with inline comments (or the plain-text fallback), and the placeholder is deleted. For `/oc` the placeholder is edited into the answer. See [How openbot replies](#how-openbot-replies).
+12. **On failure.** The placeholder is edited into a short failure notice (see below) and the command gets a 😕 reaction. The Action also fails the workflow. The App logs the failure and marks the job failed.
+
+The 👍 reaction and the placeholder are posted when the run starts, just before step 7. With the App that is when the queued job is picked up.
 
 ---
 
@@ -479,7 +500,7 @@ Deploy it behind TLS as a single process. Budgets reset at 00:00 UTC.
 
 ## Failures and troubleshooting
 
-When a run fails, the Action replies on the PR or issue with a short notice and a link to the workflow run, for example:
+When a run fails, openbot replaces its placeholder with a short notice and adds a 😕 reaction to your command. With the Action the notice links to the workflow run. For example:
 
 > openbot couldn't complete this request (`model_unavailable`): the configured model is unavailable at the provider; try a different `model` in `.github/openbot.yml`
 >
@@ -551,9 +572,11 @@ packages/
     src/review/findings.ts   parse/normalize findings, verdict line, review rendering
     src/review/diff-lines.ts commentable lines from unified diffs
     src/poster/post.ts       PR reviews (with inline comments) and issue comments
+    src/poster/reply.ts      reaction, placeholder, quoted or threaded reply to the command
+    src/poster/failure.ts    failure notice posted on errors
   action/    Composite GitHub Action (action.yml, src/, committed dist/index.js)
     src/provider-env.ts      which env vars are forwarded to the agent
-    src/failure.ts           failure notice posted on errors
+    src/failure.ts           link to the workflow run
     src/app-token.ts         OIDC → openbot App token exchange, GITHUB_TOKEN fallback
   token-exchange/  Cloudflare Worker: GitHub OIDC token → repo-scoped App token
   app/       GitHub App webhook server: SQLite store, queue, budgets, encrypted keys

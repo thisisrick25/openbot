@@ -18,13 +18,19 @@
  *    one that just tripped (`installRuns === installPerDay`, i.e. the first
  *    run past the cap that day) — and even then it replies at most once per
  *    PR/issue per UTC day (global constraint).
- * 7. The run is enqueued as a `RunMeta` job; the queue's dispatch
- *    ({@link createDispatch}) rebuilds the engine input, calls
- *    `runReadJob`, and records the attempt against the daily budgets in a
- *    `finally` — so FAILED runs (corrupt provider blob, spawn/clone failure,
- *    timeout) count too and never become free retries (review I2). Engine
- *    errors are logged and rethrown so the queue marks the row `failed` —
- *    nothing is ever commented from the failure path.
+ * 7. The run is enqueued as a `RunMeta` job that carries the command comment
+ *    as its `trigger`; the queue's dispatch ({@link createDispatch}) rebuilds
+ *    the engine input, calls `runReadJob`, and records the attempt against
+ *    the daily budgets in a `finally` — so FAILED runs (corrupt provider
+ *    blob, spawn/clone failure, timeout) count too and never become free
+ *    retries (review I2). Engine errors are logged and rethrown so the queue
+ *    marks the row `failed`. This module comments nothing from the failure
+ *    path; the engine turns its own placeholder into a failure notice.
+ *
+ * The reaction on the command comment and the placeholder are the engine's
+ * job, so they appear when the queued run starts, not when it is enqueued.
+ * The pointer and budget replies posted here open with a quote of the
+ * command comment.
  *
  * Security invariants:
  * - `getInstallationToken` output flows into `ReadJobInput.installationToken`
@@ -42,14 +48,17 @@ import { randomUUID } from "node:crypto";
 
 import type { Logger } from "pino";
 import type { Context } from "probot";
+import { postReply } from "@openbot/core";
 import type {
   Mode,
   OctokitLike,
   Outcome,
   ParsedCommand,
   ReadJobInput,
+  ReplyContext,
   RepoConfig,
   RunMeta,
+  TriggerComment,
 } from "@openbot/core";
 
 import type { Budgets } from "./queue/budget.js";
@@ -139,20 +148,24 @@ function budgetReply(installRuns: number, installPerDay: number): string {
 }
 
 /**
- * Post a comment on the triggering issue/PR. Failures propagate to Probot's
- * error handling — no partial handler state is mutated before this resolves.
+ * The command comment as the engine's reply target: what it reacts to and
+ * quotes. `undefined` when the payload carries no comment id — the run then
+ * goes ahead without a reaction, placeholder or quote.
  */
-async function postReply(
-  octokit: OctokitLike,
-  ref: { owner: string; repo: string; number: number },
-  body: string,
-): Promise<void> {
-  await octokit.issues.createComment({
-    owner: ref.owner,
-    repo: ref.repo,
-    issue_number: ref.number,
-    body,
-  });
+function triggerOf(
+  comment: { id?: unknown; html_url?: unknown; body?: unknown } | null | undefined,
+): TriggerComment | undefined {
+  if (typeof comment?.id !== "number") {
+    return undefined;
+  }
+  return {
+    id: comment.id,
+    // This handler only sees issue_comment events: issue and PR conversation
+    // comments, never inline diff comments.
+    kind: "issue",
+    htmlUrl: typeof comment.html_url === "string" ? comment.html_url : "",
+    body: typeof comment.body === "string" ? comment.body : "",
+  };
 }
 
 /**
@@ -213,14 +226,19 @@ export function createHandlers(deps: HandlerDeps): {
       return; // not ours — never react
     }
 
+    // Replies posted from here quote the command comment; a failed post
+    // propagates to Probot's error handling before any handler state changes.
+    const triggerUser = comment?.user?.login ?? "";
+    const trigger = triggerOf(comment);
+    const replyTo: ReplyContext = { owner, repo, number, triggerUser, trigger };
+
     if (parsed.kind === "unsupported") {
       // Pointer reply (ungated by design — harmless guidance).
-      await postReply(octo, { owner, repo, number }, parsed.reason);
+      await postReply(octo, replyTo, parsed.reason);
       return;
     }
 
     // 3) Unconditional write gate; silent return on denial (fail closed).
-    const triggerUser = comment?.user?.login ?? "";
     const allowed = await deps.checkWriteAccess(octo, { owner, repo }, triggerUser);
     if (!allowed) {
       deps.log.info(
@@ -263,11 +281,7 @@ export function createHandlers(deps: HandlerDeps): {
       const day = new Date().toISOString().slice(0, 10); // UTC calendar day
       const marker = `${installId}|${repoFullName}#${number}|${day}`;
       if (budget.installRuns === deps.installPerDay && !budgetReplies.has(marker)) {
-        await postReply(
-          octo,
-          { owner, repo, number },
-          budgetReply(budget.installRuns, deps.installPerDay),
-        );
+        await postReply(octo, replyTo, budgetReply(budget.installRuns, deps.installPerDay));
         budgetReplies.add(marker);
       }
       deps.log.warn(
@@ -291,6 +305,7 @@ export function createHandlers(deps: HandlerDeps): {
       prompt: parsed.kind === "oc" ? parsed.prompt : undefined,
       triggerUser,
       model,
+      trigger,
     };
     const jobPayload: JobPayload = { meta, config };
     const jobId = deps.queue.enqueue({
@@ -333,8 +348,11 @@ function parseJobPayload(payloadJson: string): JobPayload {
 /**
  * Build the queue's `dispatch` closure: rebuild the engine input from the
  * persisted job, run the engine, and record the attempt against the daily
- * budgets. Errors are logged (never commented to the repo) and rethrown so
- * the queue marks the row `failed`.
+ * budgets. Errors are logged and rethrown so the queue marks the row
+ * `failed`. Nothing is commented from here: for a job with a trigger comment
+ * the engine has already turned its placeholder into a failure notice. A
+ * failure before the engine starts (installation auth, provider key blob) is
+ * logged only.
  *
  * Budget accounting (review I2): the attempt is recorded in a `finally`, so
  * a dispatch that throws after the budget check — corrupt provider blob,
